@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using WebExpress.WebIndex.WebAttribute;
 
@@ -177,6 +178,24 @@ namespace WebExpress.WebIndex.Wql
             }
 
             return current;
+        }
+
+        /// <summary>
+        /// Builds a key selector over the path for ordering or grouping a query. It shares the
+        /// expression of a WQL <c>order by</c> attribute, so a missing intermediate object sorts as
+        /// null instead of failing and the selector stays translatable for query providers.
+        /// </summary>
+        /// <returns>A key selector that reads the value the path denotes, boxed as object.</returns>
+        public Expression<Func<TIndexItem, object>> ToKeySelector()
+        {
+            var parameter = Expression.Parameter(typeof(TIndexItem), "x");
+            var attribute = new WqlExpressionNodeAttribute<TIndexItem> { Name = ToString() };
+
+            return Expression.Lambda<Func<TIndexItem, object>>
+            (
+                Expression.Convert(attribute.ToExpression(parameter), typeof(object)),
+                parameter
+            );
         }
 
         /// <summary>
