@@ -661,7 +661,7 @@ namespace WebExpress.WebIndex.Wql
         private WqlExpressionLogicalOperator ParseLogicalOperatorWithLookahead(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue)
         {
             var logicalToken = PeekToken(tokenQueue);
-            var logicalOperator = ParseLogicalOperator(tokenQueue, ilaQueue);
+            var logicalOperator = ParseLogicalOperator(tokenQueue);
 
             ilaQueue.Enqueue(new WqlLookaheadToken(logicalToken, WqlExpressionType.LogicalOperator)
             {
@@ -763,7 +763,7 @@ namespace WebExpress.WebIndex.Wql
                     });
 
                     binary.Parameter = ParseParameter(tokenQueue, ilaQueue, true, followers);
-                    binary.Options = ParseParameterOptions(tokenQueue, ilaQueue);
+                    binary.Options = ParseParameterOptions(tokenQueue);
                 }
                 else if (instance is WqlExpressionNodeFilterConditionSet<TIndexItem> set)
                 {
@@ -854,11 +854,8 @@ namespace WebExpress.WebIndex.Wql
         /// Parses a logical operator token into an enum value.
         /// </summary>
         /// <param name="tokenQueue">The token queue.</param>
-        /// <param name="ilaQueue">
-        /// The incremental lookahead analysis stack to record the attribute token.
-        /// </param>
         /// <returns>The logical operator.</returns>
-        private static WqlExpressionLogicalOperator ParseLogicalOperator(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue)
+        private static WqlExpressionLogicalOperator ParseLogicalOperator(Queue<WqlToken> tokenQueue)
         {
             var logicalOperatorToken = PeekToken(tokenQueue);
             var value = logicalOperatorToken?.Value?.ToLowerInvariant();
@@ -1154,11 +1151,8 @@ namespace WebExpress.WebIndex.Wql
         /// Parses optional parameter options (similarity and distance).
         /// </summary>
         /// <param name="tokenQueue">The token queue.</param>
-        /// <param name="ilaQueue">
-        /// The incremental lookahead analysis stack to record the attribute token.
-        /// </param>
         /// <returns>The options node.</returns>
-        private static WqlExpressionNodeParameterOption<TIndexItem> ParseParameterOptions(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue)
+        private static WqlExpressionNodeParameterOption<TIndexItem> ParseParameterOptions(Queue<WqlToken> tokenQueue)
         {
             var options = new WqlExpressionNodeParameterOption<TIndexItem>();
             var tokens = new List<IWqlToken>();
