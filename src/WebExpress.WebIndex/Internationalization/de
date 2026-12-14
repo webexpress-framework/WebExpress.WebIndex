@@ -31,3 +31,5 @@ wql.invalid_is_value=Auf is und is not darf nur null folgen, bei booleschen Attr
 wql.function_arity=Die Funktion wird mit einer unzulässigen Anzahl von Argumenten aufgerufen.
 wql.predicate_argument=Die Argumente der Funktion müssen Werte sein.
 wql.predicate_failed=Die Funktion kennt ihre Argumente nicht.
+wql.duplicate_option=Ähnlichkeit und Distanz dürfen je nur einmal angegeben werden.
+wql.function_argument_range=Das Argument der Funktion liegt außerhalb des Bereichs, für den die Funktion definiert ist.

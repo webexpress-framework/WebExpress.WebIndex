@@ -336,7 +336,7 @@ namespace WebExpress.WebIndex.Test.WQL
 
             // validation
             Assert.NotEqual(ExpressionType.Constant, expr.NodeType);
-            Assert.Equal(typeof(double), expr.Type);
+            Assert.Equal(typeof(double?), expr.Type);
         }
 
         /// <summary>
@@ -369,7 +369,7 @@ namespace WebExpress.WebIndex.Test.WQL
 
             // validation
             Assert.NotEqual(ExpressionType.Constant, expr.NodeType);
-            Assert.Equal(typeof(double), expr.Type);
+            Assert.Equal(typeof(double?), expr.Type);
         }
 
         /// <summary>

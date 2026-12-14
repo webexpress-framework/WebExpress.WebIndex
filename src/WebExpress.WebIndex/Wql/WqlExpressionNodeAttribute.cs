@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Linq.Expressions;
-using System.Reflection;
 
 namespace WebExpress.WebIndex.Wql
 {
@@ -67,7 +66,7 @@ namespace WebExpress.WebIndex.Wql
             for (var i = 0; i < segments.Length; i++)
             {
                 var instanceType = Nullable.GetUnderlyingType(current.Type) ?? current.Type;
-                var property = instanceType.GetProperty(segments[i], BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)
+                var property = WqlPropertyMembers.Find(instanceType, segments[i])
                     ?? throw new InvalidOperationException($"No public instance property matching '{segments[i]}' was found on type '{instanceType.Name}' (full path: '{Name}').");
 
                 var instance = current.Type != instanceType

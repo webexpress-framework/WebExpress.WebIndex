@@ -18,10 +18,16 @@ namespace WebExpress.WebIndex.Wql
         private StringBuilder _builder;
         private string _value;
 
+        // the span in the raw statement, which is longer than the value where a doubled quote
+        // stands for one quote character
+        private int _span;
+
         /// <summary>
-        /// Returns the length of the token (start + length = end) in the raw statement.
+        /// Returns the length of the token (start + length = end) in the raw statement. It
+        /// measures the source and not the decoded <see cref="Value"/>, so that a client can
+        /// map the token back onto the text the user typed.
         /// </summary>
-        public int Length => _builder?.Length ?? _value?.Length ?? 0;
+        public int Length => _span;
 
         /// <summary>
         /// Checks if the token is empty.
@@ -48,6 +54,7 @@ namespace WebExpress.WebIndex.Wql
             {
                 _value = value;
                 _builder = null;
+                _span = value?.Length ?? 0;
             }
         }
 
@@ -68,11 +75,15 @@ namespace WebExpress.WebIndex.Wql
         /// Adds a character at the end.
         /// </summary>
         /// <param name="c">The character to add.</param>
-        internal void Append(char c)
+        /// <param name="span">
+        /// The number of source characters the character was read from: two for a doubled quote.
+        /// </param>
+        internal void Append(char c, int span = 1)
         {
             _builder ??= new StringBuilder(_value);
             _value = null;
             _builder.Append(c);
+            _span += span;
         }
 
         /// <summary>

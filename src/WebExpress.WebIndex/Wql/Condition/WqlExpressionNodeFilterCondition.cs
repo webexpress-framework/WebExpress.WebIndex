@@ -204,8 +204,11 @@ namespace WebExpress.WebIndex.Wql.Condition
 
             var (index, kind) = FindReverseIndex(indexDocument);
 
+            // the value passes through the type of the attribute first, as it does on the way
+            // into an expression, so that both paths compare with the same number
             if (kind != IndexKind.Numeric || !WqlValueConverter.IsNumeric(Attribute.Type) ||
-                !WqlValueConverter.TryConvert(value, typeof(decimal), Culture, out var number))
+                !WqlValueConverter.TryConvert(value, Attribute.Type, Culture, out var typed) ||
+                !WqlValueConverter.TryConvert(typed, typeof(decimal), Culture, out var number))
             {
                 return false;
             }

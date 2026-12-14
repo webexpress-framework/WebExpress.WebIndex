@@ -14,6 +14,13 @@ namespace WebExpress.WebIndex.Wql
         public IEnumerable<IWqlToken> Token { get; private set; }
 
         /// <summary>
+        /// Returns whether the statement ended where something was still required. Such an
+        /// error has no token to point at, so it is anchored at the end of the statement, where
+        /// the missing part belongs.
+        /// </summary>
+        internal bool AtEnd { get; init; }
+
+        /// <summary>
         /// Initializes a new instance of the class.
         /// </summary>
         /// <param name="message">The massage.</param>
