@@ -18,6 +18,9 @@ namespace WebExpress.WebIndex.Wql.Condition
     /// on a numeric index - the index is asked. Otherwise the items of the document store are
     /// scanned with the predicate that <see cref="ToExpression"/> builds, which is the same
     /// predicate a query built from the statement uses, so both paths agree by construction.
+    /// A condition on an attribute that resolves its conditions itself
+    /// (<see cref="IWqlResolvedAttribute{TIndexItem}"/>) is built by the attribute in either
+    /// case (<see cref="ToResolvedExpression"/>).
     /// </remarks>
     /// <typeparam name="TIndexItem">The type of the index item.</typeparam>
     public abstract class WqlExpressionNodeFilterCondition<TIndexItem> : IWqlExpressionNodeFilterCondition<TIndexItem>
@@ -107,6 +110,44 @@ namespace WebExpress.WebIndex.Wql.Condition
         /// An expression that models the semantic meaning of this WQL expression node.
         /// </returns>
         public abstract Expression ToExpression(ParameterExpression param);
+
+        /// <summary>
+        /// Builds the expression of the condition, handed to the attribute where the left-hand
+        /// side is an attribute that resolves its conditions itself and the right-hand side
+        /// reads nothing of the item.
+        /// </summary>
+        /// <param name="param">The parameter expression representing the index item.</param>
+        /// <returns>The expression of the condition.</returns>
+        public Expression ToResolvedExpression(ParameterExpression param)
+        {
+            if (Function is not null || Attribute?.Registered is not IWqlResolvedAttribute<TIndexItem> resolved)
+            {
+                return ToExpression(param);
+            }
+
+            var value = Expression.Parameter(Attribute.Type, "value");
+            Expression test;
+
+            // the node is shared by every build of the statement
+            lock (Attribute)
+            {
+                Attribute.Substitute = value;
+
+                try
+                {
+                    test = ToExpression(param);
+                }
+                finally
+                {
+                    Attribute.Substitute = null;
+                }
+            }
+
+            // a comparison with another attribute reads the item and stays as it is
+            return Reads(test, param)
+                ? ToExpression(param)
+                : resolved.Resolve(param, Expression.Lambda(test, value));
+        }
 
         /// <summary>
         /// Builds the expression of the left-hand side.
@@ -252,19 +293,57 @@ namespace WebExpress.WebIndex.Wql.Condition
         {
             var param = Expression.Parameter(typeof(TIndexItem), "x");
 
-            return Expression.Lambda<Func<TIndexItem, bool>>(ToExpression(param), param).Compile();
+            return Expression.Lambda<Func<TIndexItem, bool>>(ToResolvedExpression(param), param).Compile();
+        }
+
+        /// <summary>
+        /// Returns whether an expression reads a parameter.
+        /// </summary>
+        /// <param name="expression">The expression.</param>
+        /// <param name="param">The parameter.</param>
+        /// <returns>True if the parameter occurs in the expression.</returns>
+        private static bool Reads(Expression expression, ParameterExpression param)
+        {
+            var finder = new ParameterFinder(param);
+            finder.Visit(expression);
+
+            return finder.Found;
+        }
+
+        /// <summary>
+        /// Finds the occurrence of a parameter in an expression.
+        /// </summary>
+        /// <param name="param">The parameter.</param>
+        private sealed class ParameterFinder(ParameterExpression param) : ExpressionVisitor
+        {
+            /// <summary>
+            /// Returns whether the parameter occurs.
+            /// </summary>
+            public bool Found { get; private set; }
+
+            /// <summary>
+            /// Notes an occurrence of the parameter.
+            /// </summary>
+            /// <param name="node">The parameter visited.</param>
+            /// <returns>The parameter.</returns>
+            protected override Expression VisitParameter(ParameterExpression node)
+            {
+                Found |= node == param;
+
+                return node;
+            }
         }
 
         /// <summary>
         /// Finds the reverse index of the attribute and determines its kind. A function on the
-        /// left-hand side, an unknown or ignored attribute and an index of a kind the condition
-        /// does not know have no usable index.
+        /// left-hand side, an unknown or ignored attribute, a registered attribute (whose value
+        /// no index holds) and an index of a kind the condition does not know have no usable index.
         /// </summary>
         /// <param name="indexDocument">The index document.</param>
         /// <returns>The reverse index and its kind.</returns>
         private (IIndexReverse<TIndexItem> Index, IndexKind Kind) FindReverseIndex(IIndexDocument<TIndexItem> indexDocument)
         {
-            if (Function is not null || Attribute?.Type is null)
+            if (Function is not null || Attribute?.Type is null || Attribute.Registered is not null)
             {
                 return (null, IndexKind.None);
             }

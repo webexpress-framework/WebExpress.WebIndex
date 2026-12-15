@@ -1449,3 +1449,35 @@ A statement the `IndexManager` reads as text knows the predicates registered wit
 manager returns a parser with them and the registered functions. A REST endpoint of WebApp reads the WQL
 of its clients with the parser from `CreateWqlParser()`, which by default is the parser of the index
 manager; an endpoint registers predicates of its own in an override of that method.
+
+## Registered attributes
+A statement names the properties of the item. A value the application computes for an item, or keeps
+apart from it, such as a field stored in rows of its own, is named the same way once it is registered as
+an attribute: `IWqlAttribute<TIndexItem>` with `Name`, `Type` and `ToExpression(item)`, which reads the
+value, or a `WqlAttribute<TIndexItem, TValue>` built from a selector:
+
+```csharp
+parser.RegisterAttribute(new WqlAttribute<Issue, int>("Länge", x => x.Summary.Length));
+// Länge > 10 order by Länge desc
+```
+
+The name is one word of letters, digits and underscores that does not start with a digit; any other name
+throws. A property takes precedence over an attribute of its name, registering a name again replaces
+the attribute, `RemoveAttribute(name)` removes it, `RegisteredAttributes` lists them. An attribute stands
+wherever a property may stand, every operator applies by its `Type`, and the lookahead offers it after
+the properties, with the values of an enum or `bool` type. No reverse index holds its value: the index
+path tests it item by item.
+
+An attribute whose value no query provider reaches implements `IWqlResolvedAttribute<TIndexItem>`. Each
+condition on it is handed to `Resolve(item, condition)` as a lambda over the value (called with null for
+an item that holds none), and the attribute answers an expression over the item instead, typically the
+`Contains` of the ids whose value meets the condition, computed when the expression is built. The
+answer stands in for the condition in memory, in the index path and in a translatable query alike. A
+condition that compares the attribute with another attribute or passes it to a function, and an
+ordering by it, read the value through `ToExpression` as with any attribute.
+
+Attributes that every statement over an item type should know are registered with the index manager as a
+source, `IndexManager.RegisterWqlAttributes<TIndexItem>(source)`, a function answering the attributes of
+the moment; it is asked for every parser `CreateWqlParser<TIndexItem>()` creates, and an attribute it
+answers under a name no statement can write is left out. `RemoveWqlAttributes<TIndexItem>(source)` removes
+the source.

@@ -76,6 +76,13 @@ namespace WebExpress.WebIndex.Wql
         private static partial Regex NameRegex();
 
         /// <summary>
+        /// The name of a registered attribute: a word of letters of any script, digits and
+        /// underscores, as the name of a field an application stores may carry umlauts.
+        /// </summary>
+        [GeneratedRegex(@"^[\p{L}_][\p{L}\p{M}\p{N}_]*$", RegexOptions.Compiled)]
+        private static partial Regex AttributeNameRegex();
+
+        /// <summary>
         /// Returns registered conditions keyed by their operator.
         /// </summary>
         private IDictionary<string, Type> Conditions { get; set; } = new SortedDictionary<string, Type>(new WqlParserLengthComparer());
@@ -95,6 +102,17 @@ namespace WebExpress.WebIndex.Wql
         /// condition may start.
         /// </summary>
         public IEnumerable<string> PredicateNames => Predicates.Keys;
+
+        /// <summary>
+        /// Returns the registered attributes by name.
+        /// </summary>
+        private Dictionary<string, IWqlAttribute<TIndexItem>> CustomAttributes { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Returns the registered attributes, which a prompt offers besides the properties of
+        /// the item.
+        /// </summary>
+        public IEnumerable<IWqlAttribute<TIndexItem>> RegisteredAttributes => CustomAttributes.Values;
 
         /// <summary>
         /// Returns the names of the registered scalar functions, which a prompt offers where a
@@ -926,11 +944,13 @@ namespace WebExpress.WebIndex.Wql
         }
 
         /// <summary>
-        /// Creates the node of an attribute, resolved against the index item if possible.
+        /// Creates the node of an attribute, resolved against the index item if possible, else
+        /// against the registered attributes.
         /// </summary>
         /// <param name="token">The token that names the attribute.</param>
-        /// <returns>The attribute node; its type is null if the name denotes no property.</returns>
-        private static WqlExpressionNodeAttribute<TIndexItem> CreateAttribute(WqlToken token)
+        /// <returns>The attribute node; its type is null if the name denotes neither a property
+        /// nor a registered attribute.</returns>
+        private WqlExpressionNodeAttribute<TIndexItem> CreateAttribute(WqlToken token)
         {
             var attribute = new WqlExpressionNodeAttribute<TIndexItem>
             {
@@ -942,6 +962,12 @@ namespace WebExpress.WebIndex.Wql
             {
                 attribute.Name = name;
                 attribute.Type = type;
+            }
+            else if (token.Value is not null && CustomAttributes.TryGetValue(token.Value, out var registered))
+            {
+                attribute.Name = registered.Name;
+                attribute.Type = registered.Type;
+                attribute.Registered = registered;
             }
 
             return attribute;
@@ -1143,7 +1169,7 @@ namespace WebExpress.WebIndex.Wql
                     return new WqlExpressionNodeParameter<TIndexItem> { Value = value };
             }
 
-            if (TryResolveAttribute(token.Value, out _, out _))
+            if (TryResolveAttribute(token.Value, out _, out _) || token.Value is not null && CustomAttributes.ContainsKey(token.Value))
             {
                 return new WqlExpressionNodeParameter<TIndexItem>
                 {
@@ -2269,6 +2295,40 @@ namespace WebExpress.WebIndex.Wql
             }
 
             Predicates[predicate.Name] = predicate;
+        }
+
+        /// <summary>
+        /// Registers an attribute a statement may name besides the properties of the item. An
+        /// attribute of a name that is taken replaces the old one; a property of the item of
+        /// the same name takes precedence over it.
+        /// </summary>
+        /// <param name="attribute">The attribute.</param>
+        /// <exception cref="ArgumentException">The name is no single word, or the attribute has no type.</exception>
+        public void RegisterAttribute(IWqlAttribute<TIndexItem> attribute)
+        {
+            ArgumentNullException.ThrowIfNull(attribute);
+            ArgumentException.ThrowIfNullOrWhiteSpace(attribute.Name);
+
+            if (!AttributeNameRegex().IsMatch(attribute.Name))
+            {
+                throw new ArgumentException($"The attribute name '{attribute.Name}' is not a name a statement can write.", nameof(attribute));
+            }
+
+            if (attribute.Type is null)
+            {
+                throw new ArgumentException($"The attribute '{attribute.Name}' has no type.", nameof(attribute));
+            }
+
+            CustomAttributes[attribute.Name] = attribute;
+        }
+
+        /// <summary>
+        /// Removes a registered attribute by name.
+        /// </summary>
+        /// <param name="name">The attribute name.</param>
+        public void RemoveAttribute(string name)
+        {
+            CustomAttributes.Remove(name ?? "");
         }
 
         /// <summary>
