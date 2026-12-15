@@ -1461,12 +1461,12 @@ parser.RegisterAttribute(new WqlAttribute<Issue, int>("Länge", x => x.Summary.L
 // Länge > 10 order by Länge desc
 ```
 
-The name is one word of letters, digits and underscores that does not start with a digit; any other name
-throws. A property takes precedence over an attribute of its name, registering a name again replaces
-the attribute, `RemoveAttribute(name)` removes it, `RegisteredAttributes` lists them. An attribute stands
-wherever a property may stand, every operator applies by its `Type`, and the lookahead offers it after
-the properties, with the values of an enum or `bool` type. No reverse index holds its value: the index
-path tests it item by item.
+The name is one word of letters (of any script, unlike `<Name>` of the grammar), digits and underscores
+that does not start with a digit; any other name throws. A property takes precedence over an attribute of 
+its name, registering a name again replaces the attribute, `RemoveAttribute(name)` removes it, `RegisteredAttributes` 
+lists them. An attribute stands wherever a property may stand, every operator applies by its `Type`, and the 
+lookahead offers it after the properties, with the values of an enum or `bool` type. No reverse index holds its 
+value: the index path tests it item by item.
 
 An attribute whose value no query provider reaches implements `IWqlResolvedAttribute<TIndexItem>`. Each
 condition on it is handed to `Resolve(item, condition)` as a lambda over the value (called with null for
