@@ -63,12 +63,25 @@ namespace WebExpress.WebIndex.Wql.Function
         protected abstract object Evaluate(IReadOnlyList<object> arguments);
 
         /// <summary>
+        /// Returns whether constant arguments lie within the range the function is defined for.
+        /// The parser asks before the statement runs, so that a literal the function cannot
+        /// compute with is reported instead of failing the query; values read from an item are
+        /// not known by then, and the function answers them with null.
+        /// </summary>
+        /// <param name="arguments">The argument values in call order.</param>
+        /// <returns>True if the function can compute its value, otherwise false.</returns>
+        protected internal virtual bool Accepts(IReadOnlyList<object> arguments)
+        {
+            return true;
+        }
+
+        /// <summary>
         /// Executes the function.
         /// </summary>
         /// <returns>The return value.</returns>
         public sealed override object Execute()
         {
-            return Evaluate([.. (Parameters ?? []).Select(x => x.GetValue())]);
+            return Evaluate([.. (Parameters ?? []).Select(x => x.GetExactValue())]);
         }
 
         /// <summary>
@@ -106,12 +119,20 @@ namespace WebExpress.WebIndex.Wql.Function
         }
 
         /// <summary>
-        /// Converts an argument into a number.
+        /// Converts an argument into a number. Arguments arrive exact, as they were written; a
+        /// function computing in floating point asks for the rounding here, so a number beyond
+        /// the precision of a double is rounded instead of refused.
         /// </summary>
         /// <param name="value">The argument value.</param>
         /// <returns>The number, or null if the value is null or no number.</returns>
         protected static double? ToNumber(object value)
         {
+            if (value is not (double or float) &&
+                WqlValueConverter.TryConvert(value, typeof(decimal), CultureInfo.InvariantCulture, out var exact))
+            {
+                return (double)(decimal)exact;
+            }
+
             return WqlValueConverter.TryConvert(value, typeof(double), CultureInfo.InvariantCulture, out var number)
                 ? (double?)number
                 : null;

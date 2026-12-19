@@ -96,8 +96,9 @@ namespace WebExpress.WebIndex.Wql
 
             if (Value is not null)
             {
-                // wrap literal values in a constant expression
-                return Expression.Constant(Value.GetValue());
+                // a literal keeps its exact form, as an argument of a function or an operand of
+                // unknown type; a function that computes in floating point rounds it itself
+                return Expression.Constant(Value.GetExactValue());
             }
 
             throw new InvalidOperationException("Parameter node contains neither a value nor a function.");

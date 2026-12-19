@@ -85,11 +85,10 @@ namespace WebExpress.WebIndex.Wql
                 }
 
                 // find property using any casing; take the actual member name
-                var prop = currentType.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)
-                    .FirstOrDefault(p => string.Equals(p.Name, part, StringComparison.OrdinalIgnoreCase))
+                var prop = WqlPropertyMembers.Find(currentType, part)
                     ?? throw new ArgumentException($"Property '{part}' not found on type {currentType.FullName} when parsing '{raw}'");
 
-                if (prop.GetCustomAttribute<WqlIgnoreAttribute>() is not null)
+                if (WqlPropertyMembers.IsIgnored(prop))
                 {
                     throw new ArgumentException($"Property '{part}' on type {currentType.FullName} is excluded from WQL when parsing '{raw}'");
                 }
@@ -126,8 +125,8 @@ namespace WebExpress.WebIndex.Wql
 
             foreach (var segment in Segments)
             {
-                currentProperty = currentType.GetProperty(segment, flags);
-                if (currentProperty is null)
+                currentProperty = (Nullable.GetUnderlyingType(currentType) ?? currentType).GetProperty(segment, flags);
+                if (currentProperty is null || currentProperty.GetIndexParameters().Length > 0)
                 {
                     return null;
                 }
@@ -169,7 +168,7 @@ namespace WebExpress.WebIndex.Wql
                 }
 
                 var prop = current.GetType().GetProperty(segment, flags);
-                if (prop is null)
+                if (prop is null || prop.GetIndexParameters().Length > 0)
                 {
                     return null;
                 }

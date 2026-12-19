@@ -190,9 +190,20 @@ namespace WebExpress.WebIndex.Wql
                 return false;
             }
 
+            // an exact number, as written in a statement, has to survive the way into a binary
+            // floating point type; a value that is floating already has nothing left to lose
+            var floating = value is double or float;
+
             if (type == typeof(double))
             {
-                result = exact.HasValue ? (double)exact.Value : approximate;
+                var floatingPoint = exact.HasValue ? (double)exact.Value : approximate;
+
+                if (exact.HasValue && !floating && IndexNumericConverter.ToDecimal(floatingPoint) != exact.Value)
+                {
+                    return false;
+                }
+
+                result = floatingPoint;
                 return true;
             }
 
@@ -202,6 +213,11 @@ namespace WebExpress.WebIndex.Wql
 
                 // a finite value beyond the range of a float would silently become infinite
                 if (float.IsInfinity(single) && !double.IsInfinity(approximate))
+                {
+                    return false;
+                }
+
+                if (exact.HasValue && !floating && IndexNumericConverter.ToDecimal(single) != exact.Value)
                 {
                     return false;
                 }

@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Linq.Expressions;
-using System.Reflection;
 
 namespace WebExpress.WebIndex.Wql
 {
@@ -29,6 +28,18 @@ namespace WebExpress.WebIndex.Wql
         internal IWqlToken Token { get; set; }
 
         /// <summary>
+        /// Returns the registered attribute the name denotes, or null if it denotes a property
+        /// of the index item (or nothing).
+        /// </summary>
+        public IWqlAttribute<TIndexItem> Registered { get; internal set; }
+
+        /// <summary>
+        /// Returns the expression that stands for the value while a condition on a resolved
+        /// attribute is built as a test of the value, or null otherwise.
+        /// </summary>
+        internal Expression Substitute { get; set; }
+
+        /// <summary>
         /// Initializes a new instance of the class.
         /// </summary>
         internal WqlExpressionNodeAttribute()
@@ -37,7 +48,7 @@ namespace WebExpress.WebIndex.Wql
 
         /// <summary>
         /// Creates a expression representing access to the attribute's underlying property on the given
-        /// parameter expression. Supports dot-separated nested paths (e.g., <c>Address.City</c>).
+        /// parameter expression, or the expression of the registered attribute it denotes. Supports dot-separated nested paths (e.g., <c>Address.City</c>).
         /// A missing intermediate object yields null instead of an exception, so that neither a
         /// filter nor a sort fails on an item whose nested object is absent; a value type at the
         /// end of such a path is therefore lifted to its nullable form.
@@ -61,13 +72,25 @@ namespace WebExpress.WebIndex.Wql
                 throw new InvalidOperationException($"The attribute name cannot be null for type '{typeof(TIndexItem).Name}'.");
             }
 
+            // while a condition is built as a test of the value, the value is a parameter
+            if (Substitute is not null)
+            {
+                return Substitute;
+            }
+
+            // a registered attribute reads its value itself
+            if (Registered is not null)
+            {
+                return Registered.ToExpression(param);
+            }
+
             var segments = Name.Split('.');
             Expression current = param;
 
             for (var i = 0; i < segments.Length; i++)
             {
                 var instanceType = Nullable.GetUnderlyingType(current.Type) ?? current.Type;
-                var property = instanceType.GetProperty(segments[i], BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)
+                var property = WqlPropertyMembers.Find(instanceType, segments[i])
                     ?? throw new InvalidOperationException($"No public instance property matching '{segments[i]}' was found on type '{instanceType.Name}' (full path: '{Name}').");
 
                 var instance = current.Type != instanceType

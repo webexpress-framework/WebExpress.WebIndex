@@ -105,10 +105,12 @@ namespace WebExpress.WebIndex.Wql
         /// <returns>The value expression as a string.</returns>
         public override string ToString()
         {
-            // a double prints a large integer rounded, so the number is printed as written
+            // a double prints a large integer rounded, so the number is printed as written; an
+            // unquoted number is written with a decimal point in every culture, so that the
+            // printed statement parses again
             if (DecimalValue.HasValue)
             {
-                return DecimalValue.Value.ToString(Culture);
+                return DecimalValue.Value.ToString(CultureInfo.InvariantCulture);
             }
 
             return GetValue() switch
@@ -116,6 +118,7 @@ namespace WebExpress.WebIndex.Wql
                 null => "null",
                 bool flag => flag ? "true" : "false",
                 string text => "'" + text.Replace("'", "''") + "'",
+                double number => number.ToString("R", CultureInfo.InvariantCulture),
                 var value => Convert.ToString(value, Culture)
             };
         }

@@ -76,6 +76,13 @@ namespace WebExpress.WebIndex.Wql
         private static partial Regex NameRegex();
 
         /// <summary>
+        /// The name of a registered attribute: a word of letters of any script, digits and
+        /// underscores, as the name of a field an application stores may carry umlauts.
+        /// </summary>
+        [GeneratedRegex(@"^[\p{L}_][\p{L}\p{M}\p{N}_]*$", RegexOptions.Compiled)]
+        private static partial Regex AttributeNameRegex();
+
+        /// <summary>
         /// Returns registered conditions keyed by their operator.
         /// </summary>
         private IDictionary<string, Type> Conditions { get; set; } = new SortedDictionary<string, Type>(new WqlParserLengthComparer());
@@ -95,6 +102,17 @@ namespace WebExpress.WebIndex.Wql
         /// condition may start.
         /// </summary>
         public IEnumerable<string> PredicateNames => Predicates.Keys;
+
+        /// <summary>
+        /// Returns the registered attributes by name.
+        /// </summary>
+        private Dictionary<string, IWqlAttribute<TIndexItem>> CustomAttributes { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Returns the registered attributes, which a prompt offers besides the properties of
+        /// the item.
+        /// </summary>
+        public IEnumerable<IWqlAttribute<TIndexItem>> RegisteredAttributes => CustomAttributes.Values;
 
         /// <summary>
         /// Returns the names of the registered scalar functions, which a prompt offers where a
@@ -291,8 +309,8 @@ namespace WebExpress.WebIndex.Wql
                     {
                         Culture = Culture,
                         Message = ex.Message,
-                        Position = ex.Token.FirstOrDefault()?.Offset ?? 0,
-                        Length = ex.Token.FirstOrDefault()?.Length ?? 0
+                        Position = ex.AtEnd ? input?.Length ?? 0 : ex.Token.FirstOrDefault()?.Offset ?? 0,
+                        Length = ex.AtEnd ? 0 : ex.Token.FirstOrDefault()?.Length ?? 0
                     }
                 };
             }
@@ -532,6 +550,15 @@ namespace WebExpress.WebIndex.Wql
             if (parameters.Any(x => !x.IsConstant))
             {
                 throw new WqlParseException("webexpress.webindex:wql.predicate_argument", nameToken);
+            }
+
+            // the arguments are computed for the binding, so a malformed call within them is
+            // refused as it is anywhere else, before the predicate sees a value
+            var fault = parameters.SelectMany(x => FunctionFaults(x.Function)).FirstOrDefault();
+
+            if (fault.Message is not null)
+            {
+                throw new WqlParseException(fault.Message, fault.Token);
             }
 
             var arguments = parameters.Select(ToPredicateArgument).ToArray();
@@ -917,11 +944,13 @@ namespace WebExpress.WebIndex.Wql
         }
 
         /// <summary>
-        /// Creates the node of an attribute, resolved against the index item if possible.
+        /// Creates the node of an attribute, resolved against the index item if possible, else
+        /// against the registered attributes.
         /// </summary>
         /// <param name="token">The token that names the attribute.</param>
-        /// <returns>The attribute node; its type is null if the name denotes no property.</returns>
-        private static WqlExpressionNodeAttribute<TIndexItem> CreateAttribute(WqlToken token)
+        /// <returns>The attribute node; its type is null if the name denotes neither a property
+        /// nor a registered attribute.</returns>
+        private WqlExpressionNodeAttribute<TIndexItem> CreateAttribute(WqlToken token)
         {
             var attribute = new WqlExpressionNodeAttribute<TIndexItem>
             {
@@ -933,6 +962,12 @@ namespace WebExpress.WebIndex.Wql
             {
                 attribute.Name = name;
                 attribute.Type = type;
+            }
+            else if (token.Value is not null && CustomAttributes.TryGetValue(token.Value, out var registered))
+            {
+                attribute.Name = registered.Name;
+                attribute.Type = registered.Type;
+                attribute.Registered = registered;
             }
 
             return attribute;
@@ -996,7 +1031,7 @@ namespace WebExpress.WebIndex.Wql
 
             if (tokenQueue.Count == 0)
             {
-                throw new WqlParseException("", []);
+                throw new WqlParseException("webexpress.webindex:wql.expected_value", []) { AtEnd = true };
             }
             // a quotation mark followed by a quoted "(" is a value, not the call of a function
             // named after the quotation mark
@@ -1134,7 +1169,7 @@ namespace WebExpress.WebIndex.Wql
                     return new WqlExpressionNodeParameter<TIndexItem> { Value = value };
             }
 
-            if (TryResolveAttribute(token.Value, out _, out _))
+            if (TryResolveAttribute(token.Value, out _, out _) || token.Value is not null && CustomAttributes.ContainsKey(token.Value))
             {
                 return new WqlExpressionNodeParameter<TIndexItem>
                 {
@@ -1157,65 +1192,74 @@ namespace WebExpress.WebIndex.Wql
             var options = new WqlExpressionNodeParameterOption<TIndexItem>();
             var tokens = new List<IWqlToken>();
 
-            // fuzzy can be written as "~" <number> or as a single token "~<number>"
-            if (PeekToken(tokenQueue, FuzzyRegex()))
+            // the grammar admits both orders of the two modifiers, each at most once
+            while (true)
             {
-                var token = ReadToken(tokenQueue, FuzzyRegex());
-                tokens.Add(token);
-                options.Similarity = ParseSimilarity(token, token.Value[1..]);
-            }
-            else if (PeekToken(tokenQueue, "~"))
-            {
-                var token = ReadToken(tokenQueue);
-                tokens.Add(token);
-
-                if (PeekToken(tokenQueue, NumberRegex()))
+                // fuzzy can be written as "~" <number> or as a single token "~<number>"
+                if (PeekToken(tokenQueue, FuzzyRegex()) || PeekToken(tokenQueue, "~"))
                 {
-                    var number = ReadToken(tokenQueue, NumberRegex());
-                    tokens.Add(number);
-                    options.Similarity = ParseSimilarity(number, number.Value);
+                    var (token, number) = ReadParameterOption(tokenQueue, FuzzyRegex(), "webexpress.webindex:wql.expected_similarity");
+
+                    if (options.Similarity.HasValue)
+                    {
+                        throw new WqlParseException("webexpress.webindex:wql.duplicate_option", token);
+                    }
+
+                    tokens.AddRange(number == token ? [token] : [token, number]);
+                    options.Similarity = ParseSimilarity(number, number == token ? token.Value[1..] : number.Value);
+                }
+                // distance can be written as ":" <number> or as a single token ":<number>"
+                else if (PeekToken(tokenQueue, DistanceRegex()) || PeekToken(tokenQueue, ":"))
+                {
+                    var (token, number) = ReadParameterOption(tokenQueue, DistanceRegex(), "webexpress.webindex:wql.expected_distance");
+
+                    if (options.Distance.HasValue)
+                    {
+                        throw new WqlParseException("webexpress.webindex:wql.duplicate_option", token);
+                    }
+
+                    tokens.AddRange(number == token ? [token] : [token, number]);
+                    options.Distance = ParseDistance(number, number == token ? token.Value[1..] : number.Value);
                 }
                 else
                 {
-                    throw new WqlParseException
-                    (
-                        "webexpress.webindex:wql.expected_similarity",
-                        token
-                    );
-                }
-            }
-
-            // distance can be written as ":" <number> or as a single token ":<number>"
-            if (PeekToken(tokenQueue, DistanceRegex()))
-            {
-                var token = ReadToken(tokenQueue, DistanceRegex());
-                tokens.Add(token);
-                options.Distance = ParseDistance(token, token.Value[1..]);
-            }
-            else if (PeekToken(tokenQueue, ":"))
-            {
-                var token = ReadToken(tokenQueue);
-                tokens.Add(token);
-
-                if (PeekToken(tokenQueue, NumberRegex()))
-                {
-                    var number = ReadToken(tokenQueue, NumberRegex());
-                    tokens.Add(number);
-                    options.Distance = ParseDistance(number, number.Value);
-                }
-                else
-                {
-                    throw new WqlParseException
-                    (
-                        "webexpress.webindex:wql.expected_distance",
-                        token
-                    );
+                    break;
                 }
             }
 
             options.Tokens = tokens;
 
             return options;
+        }
+
+        /// <summary>
+        /// Reads a modifier written either as one token, such as "~80", or as its sign followed
+        /// by the number, such as "~ 80".
+        /// </summary>
+        /// <param name="tokenQueue">The token queue.</param>
+        /// <param name="combined">The pattern of the modifier written as one token.</param>
+        /// <param name="expected">The message key when the number is missing.</param>
+        /// <returns>
+        /// The token of the sign and the token of the number, which are the same token when the
+        /// modifier is written as one.
+        /// </returns>
+        private static (WqlToken Token, WqlToken Number) ReadParameterOption(Queue<WqlToken> tokenQueue, Regex combined, string expected)
+        {
+            if (PeekToken(tokenQueue, combined))
+            {
+                var token = ReadToken(tokenQueue, combined);
+
+                return (token, token);
+            }
+
+            var sign = ReadToken(tokenQueue);
+
+            if (!PeekToken(tokenQueue, NumberRegex()))
+            {
+                throw new WqlParseException(expected, sign);
+            }
+
+            return (sign, ReadToken(tokenQueue, NumberRegex()));
         }
 
         /// <summary>
@@ -1467,7 +1511,7 @@ namespace WebExpress.WebIndex.Wql
         {
             var partitioningOperatorToken = PeekToken(tokenQueue);
 
-            if (partitioningOperatorToken?.Value == "take")
+            if (PeekToken(tokenQueue, "take"))
             {
                 var operatorToken = ReadToken(tokenQueue, "take");
 
@@ -1478,7 +1522,7 @@ namespace WebExpress.WebIndex.Wql
 
                 return WqlExpressionNodePartitioningOperator.Take;
             }
-            else if (partitioningOperatorToken?.Value == "skip")
+            else if (PeekToken(tokenQueue, "skip"))
             {
                 var operatorToken = ReadToken(tokenQueue, "skip");
 
@@ -1510,9 +1554,12 @@ namespace WebExpress.WebIndex.Wql
         }
 
         /// <summary>
-        /// Parses a number literal using the parser's culture. Besides the double, the number
-        /// is kept as a decimal where possible, so that integers beyond the precision of a
-        /// double convert exactly.
+        /// Parses a number literal. The grammar writes an unquoted number with a decimal point
+        /// whatever the parser's culture, so it is read invariantly; a comma would separate
+        /// tokens, and a culture that groups digits with a point would read 12.5 as 125. Text
+        /// in quotes remains subject to the culture. Besides the double, the number is kept as
+        /// a decimal where possible, so that integers beyond the precision of a double convert
+        /// exactly.
         /// </summary>
         /// <param name="tokenQueue">The token queue.</param>
         /// <returns>The value node.</returns>
@@ -1525,13 +1572,13 @@ namespace WebExpress.WebIndex.Wql
             {
                 Culture = Culture,
                 NumberValue = number,
-                DecimalValue = decimal.TryParse(token.Value, NumberStyles.Float, Culture, out var exact) ? exact : null,
+                DecimalValue = decimal.TryParse(token.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) ? exact : null,
                 Token = token
             };
         }
 
         /// <summary>
-        /// Parses a double-precision number using the parser's culture.
+        /// Parses a double-precision number in the invariant format of the grammar.
         /// </summary>
         /// <param name="tokenQueue">The token queue.</param>
         /// <returns>The numeric value.</returns>
@@ -1541,7 +1588,7 @@ namespace WebExpress.WebIndex.Wql
 
             try
             {
-                return Convert.ToDouble(token.Value, Culture);
+                return double.Parse(token.Value, NumberStyles.Float, CultureInfo.InvariantCulture);
             }
             catch (Exception)
             {
@@ -1733,27 +1780,57 @@ namespace WebExpress.WebIndex.Wql
         }
 
         /// <summary>
-        /// Checks the number of arguments of a function and of the functions nested in it.
+        /// Checks a function and the functions nested in it.
         /// </summary>
         /// <param name="function">The function, or null.</param>
         /// <param name="errors">The list that collects the semantic errors.</param>
         private void ValidateFunction(WqlExpressionNodeFilterFunction<TIndexItem> function, List<WqlExpressionError> errors)
         {
+            foreach (var (message, token) in FunctionFaults(function))
+            {
+                errors.Add(CreateError(message, token));
+            }
+        }
+
+        /// <summary>
+        /// Finds what is wrong with a function and the functions nested in it: a number of
+        /// arguments outside its arity, and constant arguments outside the range the function
+        /// is defined for. The range is asked only of a call whose arguments are all sound, as
+        /// the arguments are computed for the question.
+        /// </summary>
+        /// <param name="function">The function, or null.</param>
+        /// <returns>The message key and the token of the function, per fault.</returns>
+        private static IEnumerable<(string Message, IWqlToken Token)> FunctionFaults(WqlExpressionNodeFilterFunction<TIndexItem> function)
+        {
             if (function is null)
             {
-                return;
+                yield break;
             }
 
-            var count = function.Parameters?.Count() ?? 0;
+            var parameters = function.Parameters?.ToList() ?? [];
+            var sound = true;
 
-            if (count < function.MinArguments || count > function.MaxArguments)
+            if (parameters.Count < function.MinArguments || parameters.Count > function.MaxArguments)
             {
-                errors.Add(CreateError("webexpress.webindex:wql.function_arity", function.Token));
+                sound = false;
+
+                yield return ("webexpress.webindex:wql.function_arity", function.Token);
             }
 
-            foreach (var parameter in function.Parameters ?? [])
+            foreach (var parameter in parameters)
             {
-                ValidateFunction(parameter.Function, errors);
+                foreach (var fault in FunctionFaults(parameter.Function))
+                {
+                    sound = false;
+
+                    yield return fault;
+                }
+            }
+
+            if (sound && function is WqlExpressionNodeFilterFunctionScalar<TIndexItem> scalar && parameters.All(x => x.IsConstant) &&
+                !scalar.Accepts([.. parameters.Select(x => x.GetExactValue())]))
+            {
+                yield return ("webexpress.webindex:wql.function_argument_range", function.Token);
             }
         }
 
@@ -1915,7 +1992,7 @@ namespace WebExpress.WebIndex.Wql
                               lastCharacter == '&'))
                         {
                             tokens.Enqueue(currentToken);
-                            currentToken = new WqlToken() { Offset = i + 1 };
+                            currentToken = new WqlToken() { Offset = i };
                         }
                     }
 
@@ -1942,8 +2019,10 @@ namespace WebExpress.WebIndex.Wql
                     // itself, as in 'O''Brien'
                     while (i < input.Length && (input[i] != startChar || i + 1 < input.Length && input[i + 1] == startChar))
                     {
-                        currentToken.Append(input[i]);
-                        i += input[i] == startChar ? 2 : 1;
+                        var span = input[i] == startChar ? 2 : 1;
+
+                        currentToken.Append(input[i], span);
+                        i += span;
                     }
 
                     if (i < input.Length)
@@ -1983,7 +2062,7 @@ namespace WebExpress.WebIndex.Wql
                         lastCharacter == '&')
                     {
                         tokens.Enqueue(currentToken);
-                        currentToken = new WqlToken() { Offset = i + 1 };
+                        currentToken = new WqlToken() { Offset = i };
                     }
 
                     currentToken.Append(c);
@@ -2216,6 +2295,40 @@ namespace WebExpress.WebIndex.Wql
             }
 
             Predicates[predicate.Name] = predicate;
+        }
+
+        /// <summary>
+        /// Registers an attribute a statement may name besides the properties of the item. An
+        /// attribute of a name that is taken replaces the old one; a property of the item of
+        /// the same name takes precedence over it.
+        /// </summary>
+        /// <param name="attribute">The attribute.</param>
+        /// <exception cref="ArgumentException">The name is no single word, or the attribute has no type.</exception>
+        public void RegisterAttribute(IWqlAttribute<TIndexItem> attribute)
+        {
+            ArgumentNullException.ThrowIfNull(attribute);
+            ArgumentException.ThrowIfNullOrWhiteSpace(attribute.Name);
+
+            if (!AttributeNameRegex().IsMatch(attribute.Name))
+            {
+                throw new ArgumentException($"The attribute name '{attribute.Name}' is not a name a statement can write.", nameof(attribute));
+            }
+
+            if (attribute.Type is null)
+            {
+                throw new ArgumentException($"The attribute '{attribute.Name}' has no type.", nameof(attribute));
+            }
+
+            CustomAttributes[attribute.Name] = attribute;
+        }
+
+        /// <summary>
+        /// Removes a registered attribute by name.
+        /// </summary>
+        /// <param name="name">The attribute name.</param>
+        public void RemoveAttribute(string name)
+        {
+            CustomAttributes.Remove(name ?? "");
         }
 
         /// <summary>

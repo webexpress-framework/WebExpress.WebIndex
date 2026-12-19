@@ -53,7 +53,7 @@ namespace WebExpress.WebIndex.Wql
                 return Expression.Constant(true);
             }
 
-            return Condition.ToExpression(param);
+            return Condition.ToResolvedExpression(param);
         }
 
         /// <summary>

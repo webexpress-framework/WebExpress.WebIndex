@@ -26,6 +26,11 @@ namespace WebExpress.WebIndex
         private readonly HashSet<Type> _wqlFunctions = [];
         private readonly Dictionary<(Type Item, string Name), object> _wqlPredicates = [];
 
+        // per item type the sources of attributes a new parser receives, each a
+        // Func<IEnumerable<IWqlAttribute<TIndexItem>>> of the key's item type, asked anew for
+        // every parser since the attributes they answer may change while the host runs
+        private readonly List<(Type Item, Delegate Source)> _wqlAttributeSources = [];
+
         // per item type the registrations a new parser receives, built once from the registered
         // functions and predicates and dropped when one of them changes, so a parse pays no
         // reflection; holds Action<WqlParser<TIndexItem>> of the key's item type
@@ -217,8 +222,48 @@ namespace WebExpress.WebIndex
         }
 
         /// <summary>
-        /// Creates a parser that knows the registered functions and the predicates of the item type,
-        /// so a statement given as text may use them.
+        /// Registers a source of WQL attributes for the statements over one item type: values
+        /// the application computes for an item, such as fields it stores apart from the item.
+        /// The source is asked for its attributes whenever a parser is created, so it answers
+        /// the attributes of the moment; an attribute it answers that a parser refuses (a name
+        /// no statement can write) is left out.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type the attributes belong to.</typeparam>
+        /// <param name="source">The source of the attributes.</param>
+        public void RegisterWqlAttributes<TIndexItem>(Func<IEnumerable<IWqlAttribute<TIndexItem>>> source)
+            where TIndexItem : IIndexItem
+        {
+            ArgumentNullException.ThrowIfNull(source);
+
+            lock (_syncWql)
+            {
+                if (!_wqlAttributeSources.Contains((typeof(TIndexItem), source)))
+                {
+                    _wqlAttributeSources.Add((typeof(TIndexItem), source));
+                }
+
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Unregisters a source of WQL attributes of an item type.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type the attributes belong to.</typeparam>
+        /// <param name="source">The source given to <see cref="RegisterWqlAttributes{TIndexItem}"/>.</param>
+        public void RemoveWqlAttributes<TIndexItem>(Func<IEnumerable<IWqlAttribute<TIndexItem>>> source)
+            where TIndexItem : IIndexItem
+        {
+            lock (_syncWql)
+            {
+                _wqlAttributeSources.Remove((typeof(TIndexItem), source));
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Creates a parser that knows the registered functions, predicates and attributes of the
+        /// item type, so a statement given as text may use them.
         /// </summary>
         /// <typeparam name="TIndexItem">The item type of the statement.</typeparam>
         /// <returns>The parser.</returns>
@@ -262,6 +307,9 @@ namespace WebExpress.WebIndex
                 parameter
             ).Compile())];
             IWqlPredicate<TIndexItem>[] predicates = [.. _wqlPredicates.Where(x => x.Key.Item == typeof(TIndexItem)).Select(x => (IWqlPredicate<TIndexItem>)x.Value)];
+            Func<IEnumerable<IWqlAttribute<TIndexItem>>>[] sources = [.. _wqlAttributeSources
+                .Where(x => x.Item == typeof(TIndexItem))
+                .Select(x => (Func<IEnumerable<IWqlAttribute<TIndexItem>>>)x.Source)];
 
             return parser =>
             {
@@ -273,6 +321,18 @@ namespace WebExpress.WebIndex
                 foreach (var predicate in predicates)
                 {
                     parser.RegisterPredicate(predicate);
+                }
+
+                foreach (var attribute in sources.SelectMany(x => x() ?? []))
+                {
+                    try
+                    {
+                        parser.RegisterAttribute(attribute);
+                    }
+                    catch (ArgumentException)
+                    {
+                        // a name no statement can write is no attribute of the statements
+                    }
                 }
             };
         }

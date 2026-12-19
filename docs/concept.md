@@ -1114,7 +1114,7 @@ an error instead of being rounded.
 
 | Literal                       | Example                         | Meaning
 |-------------------------------|---------------------------------|------------------------------------------------
-| Number                        | `5`, `-4`, `12.5`               | A number, converted into the numeric type of the attribute. `5.5` cannot be compared with an integer.
+| Number                        | `5`, `-4`, `12.5`               | A number, converted into the numeric type of the attribute. `5.5` cannot be compared with an integer, and `1.00000000000000001` not with a `double`, which cannot hold it. The decimal separator is the point in every culture; a comma separates tokens. A number in quotes (`'12,5'`) is read in the parser's culture.
 | Quoted string                 | `'lorem'`, `"lorem"`            | Always a string, also `'null'` or `'true'`. The enclosing quotation mark is written twice inside: `'O''Brien'`.
 | Unquoted word                 | `lorem`                         | A string - unless the word is `null`, `true` or `false`, or names an attribute.
 | `null`                        | `Text is null`                  | The absence of a value.
@@ -1249,7 +1249,8 @@ the power and flexibility of the search. They allow users to create customized s
 tailored to their specific requirements. It is important to note that all queries are case-
 insensitive. This means that the case is not considered in the search, which simplifies the 
 search and improves user-friendliness. The options for similarity and distance apply to the 
-text searches `=`, `!=`, `~` and `!~` on text attributes only.
+text searches `=`, `!=`, `~` and `!~` on text attributes only. They may follow in either order
+(`~80 :2` or `:2 ~80`), each at most once.
 
 **Phrase search (exact word sequence)**
 
@@ -1350,7 +1351,9 @@ literals, attributes or further functions, and its value is computed when the qu
 
 Arguments that do not fit a function, such as a text that is no date, make it return null, which no 
 comparison except `is null` matches; only `len()` counts null as 0, and `day()`, `month()` and `year()` 
-treat a missing offset as no shift. Here are some examples:
+treat a missing offset as no shift. An offset that leaves the calendar (or, for `year()`, the range of
+an integer) makes them return null as well; written as a constant, such as `month(1000000)`, it is a
+parse error. Here are some examples:
 
 ```wql
 Date >= day(-3)
@@ -1423,7 +1426,9 @@ parser.RegisterPredicate(new WqlIdPredicate<Issue>("within", arguments => Hierar
 ```
 
 The arguments arrive as constants: a string as `string`, a whole number as `long`, any other number as
-`decimal`, `true` and `false` as `bool`, `null` as null and a function such as `today()` as its result.
+`decimal`, `true` and `false` as `bool`, `null` as null and a function such as `today()` as its result,
+computed from the exact arguments as written. A malformed call among the arguments, such as `len()`, is
+refused as anywhere else before the predicate is bound.
 A narrower number is read with `Convert.ToInt32(arguments[0])`, since an unboxing cast fails. A call that
 passes an attribute is a parse error, and so is a call the predicate cannot bind: it throws an
 `ArgumentException`, or fails reading its arguments with an invalid cast, a format or overflow error, a
@@ -1444,3 +1449,35 @@ A statement the `IndexManager` reads as text knows the predicates registered wit
 manager returns a parser with them and the registered functions. A REST endpoint of WebApp reads the WQL
 of its clients with the parser from `CreateWqlParser()`, which by default is the parser of the index
 manager; an endpoint registers predicates of its own in an override of that method.
+
+## Registered attributes
+A statement names the properties of the item. A value the application computes for an item, or keeps
+apart from it, such as a field stored in rows of its own, is named the same way once it is registered as
+an attribute: `IWqlAttribute<TIndexItem>` with `Name`, `Type` and `ToExpression(item)`, which reads the
+value, or a `WqlAttribute<TIndexItem, TValue>` built from a selector:
+
+```csharp
+parser.RegisterAttribute(new WqlAttribute<Issue, int>("Länge", x => x.Summary.Length));
+// Länge > 10 order by Länge desc
+```
+
+The name is one word of letters (of any script, unlike `<Name>` of the grammar), digits and underscores
+that does not start with a digit; any other name throws. A property takes precedence over an attribute of 
+its name, registering a name again replaces the attribute, `RemoveAttribute(name)` removes it, `RegisteredAttributes` 
+lists them. An attribute stands wherever a property may stand, every operator applies by its `Type`, and the 
+lookahead offers it after the properties, with the values of an enum or `bool` type. No reverse index holds its 
+value: the index path tests it item by item.
+
+An attribute whose value no query provider reaches implements `IWqlResolvedAttribute<TIndexItem>`. Each
+condition on it is handed to `Resolve(item, condition)` as a lambda over the value (called with null for
+an item that holds none), and the attribute answers an expression over the item instead, typically the
+`Contains` of the ids whose value meets the condition, computed when the expression is built. The
+answer stands in for the condition in memory, in the index path and in a translatable query alike. A
+condition that compares the attribute with another attribute or passes it to a function, and an
+ordering by it, read the value through `ToExpression` as with any attribute.
+
+Attributes that every statement over an item type should know are registered with the index manager as a
+source, `IndexManager.RegisterWqlAttributes<TIndexItem>(source)`, a function answering the attributes of
+the moment; it is asked for every parser `CreateWqlParser<TIndexItem>()` creates, and an attribute it
+answers under a name no statement can write is left out. `RemoveWqlAttributes<TIndexItem>(source)` removes
+the source.
