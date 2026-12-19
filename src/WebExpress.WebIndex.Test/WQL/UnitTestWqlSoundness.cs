@@ -207,8 +207,8 @@ namespace WebExpress.WebIndex.Test.WQL
             Assert.DoesNotContain("Secret", names);
             Assert.DoesNotContain("Vault", names);
             Assert.Contains("Name", names);
-            Assert.Empty(WqlPropertyMembers.Of(typeof(string)).Where(x => x.Name == "Chars"));
-            Assert.Empty(WqlPropertyMembers.Of(typeof(int?)).Where(x => x.Name is "HasValue" or "Value"));
+            Assert.DoesNotContain(WqlPropertyMembers.Of(typeof(string)), x => x.Name == "Chars");
+            Assert.DoesNotContain(WqlPropertyMembers.Of(typeof(int?)), x => x.Name is "HasValue" or "Value");
         }
 
         /// <summary>
