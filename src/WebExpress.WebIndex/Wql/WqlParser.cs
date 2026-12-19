@@ -963,7 +963,7 @@ namespace WebExpress.WebIndex.Wql
                 attribute.Name = name;
                 attribute.Type = type;
             }
-            else if (token.Value is not null && CustomAttributes.TryGetValue(token.Value, out var registered))
+            else if (FindAttribute(token.Value) is { } registered)
             {
                 attribute.Name = registered.Name;
                 attribute.Type = registered.Type;
@@ -1001,7 +1001,8 @@ namespace WebExpress.WebIndex.Wql
                 }
 
                 name = path.ToString();
-                type = property.PropertyType;
+                // an object compares as the property it marks as its text
+                type = (WqlPropertyMembers.TextOf(property.PropertyType) ?? property).PropertyType;
 
                 return true;
             }
@@ -1169,7 +1170,7 @@ namespace WebExpress.WebIndex.Wql
                     return new WqlExpressionNodeParameter<TIndexItem> { Value = value };
             }
 
-            if (TryResolveAttribute(token.Value, out _, out _) || token.Value is not null && CustomAttributes.ContainsKey(token.Value))
+            if (TryResolveAttribute(token.Value, out _, out _) || FindAttribute(token.Value) is not null)
             {
                 return new WqlExpressionNodeParameter<TIndexItem>
                 {
@@ -2320,6 +2321,51 @@ namespace WebExpress.WebIndex.Wql
             }
 
             CustomAttributes[attribute.Name] = attribute;
+        }
+
+        /// <summary>
+        /// Returns the registered attribute a name denotes: an attribute registered under the
+        /// name, or the attribute a path answers that begins with a registered
+        /// <see cref="IWqlPathAttribute{TIndexItem}"/> (<c>Manufacturer.Description</c>). A
+        /// property of the item is not looked for; it takes precedence where the parser reads
+        /// a statement.
+        /// </summary>
+        /// <param name="name">The name as a statement writes it, in any casing.</param>
+        /// <returns>The attribute, or null when the name denotes none.</returns>
+        public IWqlAttribute<TIndexItem> FindAttribute(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return null;
+            }
+
+            if (CustomAttributes.TryGetValue(name, out var registered))
+            {
+                return registered;
+            }
+
+            var dot = name.IndexOf('.');
+
+            if (dot <= 0 || dot == name.Length - 1 || !name.Split('.').All(x => AttributeNameRegex().IsMatch(x)))
+            {
+                return null;
+            }
+
+            return CustomAttributes.TryGetValue(name[..dot], out var head) && head is IWqlPathAttribute<TIndexItem> path
+                ? Valid(path.Member(name[(dot + 1)..]))
+                : null;
+        }
+
+        /// <summary>
+        /// Returns an attribute a path answered if a statement can use it.
+        /// </summary>
+        /// <param name="attribute">The attribute, or null.</param>
+        /// <returns>The attribute, or null when it has no name or no type.</returns>
+        private static IWqlAttribute<TIndexItem> Valid(IWqlAttribute<TIndexItem> attribute)
+        {
+            return attribute is not null && !string.IsNullOrWhiteSpace(attribute.Name) && attribute.Type is not null
+                ? attribute
+                : null;
         }
 
         /// <summary>

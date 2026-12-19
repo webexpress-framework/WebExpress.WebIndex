@@ -51,7 +51,9 @@ namespace WebExpress.WebIndex.Wql
         /// parameter expression, or the expression of the registered attribute it denotes. Supports dot-separated nested paths (e.g., <c>Address.City</c>).
         /// A missing intermediate object yields null instead of an exception, so that neither a
         /// filter nor a sort fails on an item whose nested object is absent; a value type at the
-        /// end of such a path is therefore lifted to its nullable form.
+        /// end of such a path is therefore lifted to its nullable form. A path that ends in an
+        /// object whose type marks a property with <see cref="WebAttribute.WqlTextAttribute"/>
+        /// reads that property, so the object compares and sorts as its text.
         /// </summary>
         /// <param name="param">
         /// The parameter expression that represents the index item in the generated
@@ -104,6 +106,27 @@ namespace WebExpress.WebIndex.Wql
                 {
                     var type = WqlExpressionBuilder.MakeNullable(access.Type);
 
+                    access = Expression.Condition
+                    (
+                        Expression.Equal(current, Expression.Constant(null, current.Type)),
+                        Expression.Constant(null, type),
+                        access.Type == type ? access : Expression.Convert(access, type)
+                    );
+                }
+
+                current = access;
+            }
+
+            // an object compares as the property it marks as its text
+            var text = WqlPropertyMembers.TextOf(current.Type);
+
+            if (text is not null)
+            {
+                Expression access = Expression.Property(current, text);
+
+                if (CanBeNull(current.Type))
+                {
+                    var type = WqlExpressionBuilder.MakeNullable(access.Type);
                     access = Expression.Condition
                     (
                         Expression.Equal(current, Expression.Constant(null, current.Type)),

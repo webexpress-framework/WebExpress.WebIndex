@@ -44,6 +44,22 @@ namespace WebExpress.WebIndex.Wql
         }
 
         /// <summary>
+        /// Returns the property an object of a type compares as when a path ends in it: the
+        /// first property marked with <see cref="WqlTextAttribute"/> that WQL admits.
+        /// </summary>
+        /// <param name="type">The type the path has reached.</param>
+        /// <returns>The property, or null when the type marks none (a value compares as itself).</returns>
+        public static PropertyInfo TextOf(Type type)
+        {
+            if (type is null || !type.IsClass || type == typeof(string))
+            {
+                return null;
+            }
+
+            return Of(type).FirstOrDefault(x => x.GetCustomAttribute<WqlTextAttribute>() is not null);
+        }
+
+        /// <summary>
         /// Returns whether a property is excluded from WQL.
         /// </summary>
         /// <param name="property">The property.</param>

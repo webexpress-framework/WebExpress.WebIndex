@@ -1128,6 +1128,35 @@ text. The supported target types are strings, all numeric types including their 
 forms and `decimal`, `bool`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, 
 `Guid`, `char` and enumerations.
 
+## References
+A path follows the properties of the item into the objects it references, at any depth
+(`Address.City`, `Parent.Owner.Name`). A path that ends in such an object compares as the
+property its type marks with `[WqlText]`, usually the one its `ToString` returns, so the
+common case needs no path into it:
+
+```csharp
+public class Workspace
+{
+    [WqlText]
+    public string Name { get; set; }
+
+    public override string ToString() => Name;
+}
+```
+
+```wql
+Workspace ~ 'inventory'           -- compares Workspace.Name
+Workspace.Key = 'INV'             -- a path into the object still reaches every property
+order by Workspace                -- sorts by Workspace.Name
+```
+
+The statement keeps the attribute as written (`Workspace`); its type is that of the marked
+property, which decides the operators and literals. The property is read, not `ToString`, so a
+query provider such as Entity Framework translates the condition. A missing object counts as
+null, as on every path. A type marks at most one property (the first one declared counts), one
+also marked with `[WqlIgnore]` does not count, and the mark is followed one step only. An object
+whose type marks no property is no text: `~` on it is refused with `wql.text_required`.
+
 ## Conditions
 
 | Operator                       | Meaning
@@ -1168,7 +1197,8 @@ statement, with the position and length of the token in error, and its message i
 the internationalization files. Besides syntax errors, the following is reported:
 
 - an attribute the index item does not have, in the filter as well as in the sort order;
-  a property marked with `[WqlIgnore]`, or any path through it, counts as not existing,
+  a property marked with `[WqlIgnore]`, or any path through it, counts as not existing, as
+  does a path into a registered attribute that names no member,
 - a literal that cannot be converted into the type of its attribute,
 - a similarity or distance on an operator that is no text search,
 - a value other than `null`, `true` or `false` after `is` and `is not`,
@@ -1475,6 +1505,22 @@ an item that holds none), and the attribute answers an expression over the item 
 answer stands in for the condition in memory, in the index path and in a translatable query alike. A
 condition that compares the attribute with another attribute or passes it to a function, and an
 ordering by it, read the value through `ToExpression` as with any attribute.
+
+A registered attribute whose value is an object a statement reaches into implements
+`IWqlPathAttribute<TIndexItem>`: after its name and a dot a statement names a member of that object,
+`Manufacturer.Description`. When a name is neither a property nor a registered attribute and begins with
+the name of a path attribute and a dot, the parser hands the rest of the path to `Member(path)`, which
+answers the attribute of the whole path (its name the path as the members spell it, its type that of the
+member) or null for a path that names nothing (reported as `wql.attribute_unknown`). The answer may again
+be a path attribute and may resolve its conditions itself, so a path may be of any length
+(`Manufacturer.Supplier.Name`). `Members` lists the names a path continues with, which the lookahead of a
+prompt offers after the dot. `FindAttribute(name)` answers the registered attribute a name denotes, a path
+included.
+
+```wql
+Manufacturer.Description ~ 'printer'
+Manufacturer.Supplier.Name = 'ACME' order by Manufacturer.Name
+```
 
 Attributes that every statement over an item type should know are registered with the index manager as a
 source, `IndexManager.RegisterWqlAttributes<TIndexItem>(source)`, a function answering the attributes of
