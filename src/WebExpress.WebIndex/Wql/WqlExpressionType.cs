@@ -85,6 +85,13 @@
         /// of its own, apart from a scalar function, because a predicate may stand only where a
         /// condition starts, while a scalar function stands where a value does.
         /// </summary>
-        Predicate
+        Predicate,
+
+        /// <summary>
+        /// Represents the name of a function whose value is a set, which stands for the list
+        /// after in and not in. It is a type of its own, apart from a scalar function, because
+        /// a prompt offers it only there.
+        /// </summary>
+        SetFunction
     }
 }

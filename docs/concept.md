@@ -1068,7 +1068,7 @@ index and sends it back to the client. The following BNF is used to illustrate t
 <PrimaryFilter>            ::= "(" <OrFilter> ")" | <Condition>
 <OrOperator>               ::= "or" | "||"
 <AndOperator>              ::= "and" | "&"
-<Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <RangeOperator> <Parameter> "and" <Parameter>
+<Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <SetOperator> <Function> | <Operand> <RangeOperator> <Parameter> "and" <Parameter>
 <Operand>                  ::= <Attribute> | <Function>
 <Attribute>                ::= <Name> | <Name> "." <Attribute>
 <Parameter>                ::= <Function> | <Literal> | <Attribute>
@@ -1422,7 +1422,48 @@ public class WqlExpressionNodeFilterFunctionInitials<TIndexItem> : WqlExpression
 
 Functions written against the original contract, which implement `Execute` and `ToExpression` of 
 `WqlExpressionNodeFilterFunction<TIndexItem>` themselves, keep working and accept any number of 
-arguments. A function is registered in the `IndexManager`.
+arguments. A function is registered in the `IndexManager`, as a closed type with
+`RegisterWqlFunction<MyFunction<Issue>>()`, which serves the statements over `Issue` only, or as an open
+generic type with `RegisterWqlFunction(typeof(MyFunction<>))`, which is closed with the item type of
+every parser its constraints admit.
+
+### Set functions
+A function whose value is a set of values, such as the groups of the current user, derives from
+`WqlExpressionNodeFilterFunctionSet<TIndexItem>` and computes the values in `EvaluateSet`. It stands
+where the list of `in` and `not in` stands, alone or among further values, whose list its values join:
+
+```wql
+Team in currentGroups()
+Team not in currentGroups()
+Team in ('Ops', currentGroups())
+```
+
+Each value is compared as a literal of the list would be: on a text attribute as a phrase, otherwise
+by equality, converted into the type of the attribute; a value that does not convert equals nothing,
+and an empty set adds no value, so `in` matches nothing and `not in` everything. Anywhere else, on
+either side of a comparison or as an argument of another function, the call is the parse error
+`wql.function_set_misplaced`. The values are computed when the query runs; the index answers each of
+them like a literal. A translatable query computes them, and the words of a text search for the value of
+any function that reads nothing of the item, when it is built (`ToQuery(WqlQueryMode.Translatable)`),
+so a database receives constants. The lookahead offers a set function after `in` and `not in`, as an
+expression of type `WqlExpressionType.SetFunction`, where one is registered; the names are listed by
+`SetFunctionNames`.
+
+```csharp
+public class WqlExpressionNodeFilterFunctionWeekdays<TIndexItem> : WqlExpressionNodeFilterFunctionSet<TIndexItem>
+    where TIndexItem : IIndexItem
+{
+    public WqlExpressionNodeFilterFunctionWeekdays()
+        : base("weekdays", 0, 0)
+    {
+    }
+
+    protected override IEnumerable<object> EvaluateSet(IReadOnlyList<object> arguments)
+    {
+        return ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    }
+}
+```
 
 ### Predicate functions
 A scalar function computes a value that a condition compares. Set membership, such as "below this page" or

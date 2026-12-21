@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
+using WebExpress.WebIndex.Wql.Function;
 
 namespace WebExpress.WebIndex.Wql.Condition
 {
@@ -50,7 +51,9 @@ namespace WebExpress.WebIndex.Wql.Condition
             var left = LeftToExpression(param);
 
             return Parameters
-                .Select(x => IsTextAttribute && !(x.Value?.IsNull ?? false)
+                .Select(x => x.Function is WqlExpressionNodeFilterFunctionSet<TIndexItem>
+                    ? WqlExpressionBuilder.IsAnyOf(left, x.ToExpression(param), IsTextAttribute, Culture)
+                    : IsTextAttribute && !(x.Value?.IsNull ?? false)
                     ? WqlExpressionBuilder.MatchText(left, x.ToOperand(param, typeof(string), Culture), WqlTextMatchMode.Phrase, 0, 0, Culture)
                     : WqlExpressionBuilder.Compare(left, WqlComparisonOperator.Equal, x.ToOperand(param, left.Type, Culture), Culture))
                 .DefaultIfEmpty(Expression.Constant(false))
@@ -72,13 +75,25 @@ namespace WebExpress.WebIndex.Wql.Condition
 
             foreach (var parameter in Parameters ?? [])
             {
-                if (!parameter.IsConstant ||
-                    !TryRetrieveEqual(indexDocument, parameter.GetExactValue(), 0, 0, out var match))
+                if (!parameter.IsConstant)
                 {
                     return false;
                 }
 
-                matches.UnionWith(match);
+                // the values of a set function join the list
+                IEnumerable<object> values = parameter.Function is WqlExpressionNodeFilterFunctionSet<TIndexItem>
+                    ? parameter.GetExactValue() as IEnumerable<object> ?? []
+                    : [parameter.GetExactValue()];
+
+                foreach (var value in values)
+                {
+                    if (!TryRetrieveEqual(indexDocument, value, 0, 0, out var match))
+                    {
+                        return false;
+                    }
+
+                    matches.UnionWith(match);
+                }
             }
 
             return true;

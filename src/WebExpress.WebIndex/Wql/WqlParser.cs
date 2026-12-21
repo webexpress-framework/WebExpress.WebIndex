@@ -27,7 +27,7 @@ namespace WebExpress.WebIndex.Wql
     /// <PrimaryFilter>            ::= "(" <OrFilter> ")" | <Condition>
     /// <OrOperator>               ::= "or" | "||"
     /// <AndOperator>              ::= "and" | "&"
-    /// <Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <RangeOperator> <Parameter> "and" <Parameter>
+    /// <Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <SetOperator> <Function> | <Operand> <RangeOperator> <Parameter> "and" <Parameter>
     /// <Operand>                  ::= <Attribute> | <Function>
     /// <Attribute>                ::= <Name> | <Name> "." <Attribute>
     /// <Parameter>                ::= <Function> | <Literal> | <Attribute>
@@ -53,7 +53,9 @@ namespace WebExpress.WebIndex.Wql
     /// ]]>
     /// "and" binds stronger than "or", and chains of the same operator group from the left.
     /// The unquoted literals null, true and false are typed values; a quoted value is always
-    /// a string. An unquoted word that names an attribute refers to that attribute.
+    /// a string. An unquoted word that names an attribute refers to that attribute. A function
+    /// whose value is a set (<see cref="WqlExpressionNodeFilterFunctionSet{TIndexItem}"/>)
+    /// stands only after a set operator, alone or within its list.
     /// </remarks>
     public partial class WqlParser<TIndexItem> : IWqlParser<TIndexItem>
         where TIndexItem : IIndexItem
@@ -119,6 +121,15 @@ namespace WebExpress.WebIndex.Wql
         /// value may stand.
         /// </summary>
         public IEnumerable<string> FunctionNames => Functions.Keys;
+
+        /// <summary>
+        /// Returns the names of the registered functions whose value is a set
+        /// (<see cref="WqlExpressionNodeFilterFunctionSet{TIndexItem}"/>), which a prompt offers
+        /// after in and not in.
+        /// </summary>
+        public IEnumerable<string> SetFunctionNames => Functions
+            .Where(x => IsSetFunction(x.Value))
+            .Select(x => x.Key);
 
         /// <summary>
         /// Returns the token types a condition may start with. A predicate call is offered only
@@ -796,8 +807,23 @@ namespace WebExpress.WebIndex.Wql
                 {
                     ilaQueue.Enqueue(new WqlLookaheadToken(operatorToken, WqlExpressionType.Operator)
                     {
-                        ExpectedNextTokens = [WqlExpressionType.OpenParenthesis]
+                        ExpectedNextTokens = SetFunctionNames.Any()
+                            ? [WqlExpressionType.OpenParenthesis, WqlExpressionType.SetFunction]
+                            : [WqlExpressionType.OpenParenthesis]
                     });
+
+                    // a function whose value is a set may stand for the list: Team in currentGroups()
+                    if (!PeekToken(tokenQueue, "(") && Functions.Any(x => PeekToken(tokenQueue, x.Key, "(")))
+                    {
+                        set.Parameters = [new WqlExpressionNodeParameter<TIndexItem>
+                        {
+                            Function = ParseFunction(tokenQueue, ilaQueue, followers)
+                        }];
+
+                        ValidateCondition(instance, errors);
+
+                        return instance;
+                    }
 
                     var parameters = new List<WqlExpressionNodeParameter<TIndexItem>>();
                     var openToken = ReadToken(tokenQueue, "(");
@@ -1287,7 +1313,7 @@ namespace WebExpress.WebIndex.Wql
                 );
             }
 
-            ilaQueue.Enqueue(new WqlLookaheadToken(nameToken, WqlExpressionType.Function)
+            ilaQueue.Enqueue(new WqlLookaheadToken(nameToken, IsSetFunction(function.Value) ? WqlExpressionType.SetFunction : WqlExpressionType.Function)
             {
                 ExpectedNextTokens = [WqlExpressionType.OpenParenthesis]
             });
@@ -1679,6 +1705,12 @@ namespace WebExpress.WebIndex.Wql
 
             ValidateFunction(condition.Function, errors);
 
+            if (condition.Function is WqlExpressionNodeFilterFunctionSet<TIndexItem>)
+            {
+                // a set has no value a condition could compare
+                errors.Add(CreateError("webexpress.webindex:wql.function_set_misplaced", condition.Function.Token));
+            }
+
             var leftType = condition.LeftType;
 
             switch (condition)
@@ -1710,7 +1742,7 @@ namespace WebExpress.WebIndex.Wql
                     {
                         foreach (var parameter in set.Parameters ?? [])
                         {
-                            ValidateParameter(parameter, leftType, errors);
+                            ValidateParameter(parameter, leftType, errors, true);
                         }
 
                         break;
@@ -1753,7 +1785,11 @@ namespace WebExpress.WebIndex.Wql
         /// <param name="parameter">The parameter.</param>
         /// <param name="targetType">The type of the left-hand side.</param>
         /// <param name="errors">The list that collects the semantic errors.</param>
-        private void ValidateParameter(WqlExpressionNodeParameter<TIndexItem> parameter, Type targetType, List<WqlExpressionError> errors)
+        /// <param name="isList">
+        /// True if the parameter is a value of the list of <c>in</c> or <c>not in</c>, the only
+        /// place a function whose value is a set may stand.
+        /// </param>
+        private void ValidateParameter(WqlExpressionNodeParameter<TIndexItem> parameter, Type targetType, List<WqlExpressionError> errors, bool isList = false)
         {
             if (parameter is null)
             {
@@ -1762,6 +1798,11 @@ namespace WebExpress.WebIndex.Wql
 
             if (parameter.Function is not null)
             {
+                if (!isList && parameter.Function is WqlExpressionNodeFilterFunctionSet<TIndexItem>)
+                {
+                    errors.Add(CreateError("webexpress.webindex:wql.function_set_misplaced", parameter.Function.Token));
+                }
+
                 ValidateFunction(parameter.Function, errors);
 
                 return;
@@ -1820,6 +1861,14 @@ namespace WebExpress.WebIndex.Wql
 
             foreach (var parameter in parameters)
             {
+                if (parameter.Function is WqlExpressionNodeFilterFunctionSet<TIndexItem>)
+                {
+                    // a function computes with values, not with sets
+                    sound = false;
+
+                    yield return ("webexpress.webindex:wql.function_set_misplaced", parameter.Function.Token);
+                }
+
                 foreach (var fault in FunctionFaults(parameter.Function))
                 {
                     sound = false;
@@ -1833,6 +1882,16 @@ namespace WebExpress.WebIndex.Wql
             {
                 yield return ("webexpress.webindex:wql.function_argument_range", function.Token);
             }
+        }
+
+        /// <summary>
+        /// Determines whether a registered function type yields a set.
+        /// </summary>
+        /// <param name="functionType">The function type, or null.</param>
+        /// <returns>True for a <see cref="WqlExpressionNodeFilterFunctionSet{TIndexItem}"/>.</returns>
+        private static bool IsSetFunction(Type functionType)
+        {
+            return functionType is not null && typeof(WqlExpressionNodeFilterFunctionSet<TIndexItem>).IsAssignableFrom(functionType);
         }
 
         /// <summary>
