@@ -186,22 +186,30 @@ namespace WebExpress.WebIndex
         {
             ArgumentNullException.ThrowIfNull(functionType);
 
-            var probe = functionType.IsGenericTypeDefinition
-                ? CloseWqlFunction(functionType, typeof(WqlFunctionProbe))
-                : functionType;
-
-            if (probe is null || probe.IsAbstract || !typeof(IWqlExpressionNodeFilterFunction).IsAssignableFrom(probe)
-                || probe.GetConstructor(Type.EmptyTypes) is null)
+            // an open definition is judged as it stands: its constraints may name interfaces of
+            // the application's item types (where TIndexItem : IIndexItem, IHasTeam) that no
+            // stand-in item satisfies, and such a function is still registered
+            if ((functionType.IsGenericTypeDefinition && functionType.GetGenericArguments().Length != 1)
+                || functionType.IsAbstract || !typeof(IWqlExpressionNodeFilterFunction).IsAssignableFrom(functionType)
+                || functionType.GetConstructor(Type.EmptyTypes) is null)
             {
                 throw new ArgumentException($"The type '{functionType}' is no WQL function with a public parameterless constructor.", nameof(functionType));
             }
 
-            var name = ((IWqlExpressionNodeFilterFunction)Activator.CreateInstance(probe)).Name?.ToLowerInvariant();
+            // the name is read from an instance: of the closed type, of the definition closed
+            // with a stand-in item where its constraints admit one, else per item type below
+            var probe = functionType.IsGenericTypeDefinition
+                ? CloseWqlFunction(functionType, typeof(WqlFunctionProbe))
+                : functionType;
+            var name = WqlFunctionName(probe);
 
             lock (_syncWql)
             {
-                // a predicate of the name would hide the function from every condition
-                if (_wqlPredicates.Keys.Any(x => x.Name == name))
+                // a predicate of the name would hide the function from every condition; a
+                // function the stand-in cannot close is asked under the item type of each predicate
+                if (probe is not null
+                    ? _wqlPredicates.Keys.Any(x => x.Name == name)
+                    : _wqlPredicates.Keys.Any(x => WqlFunctionName(CloseWqlFunction(functionType, x.Item)) == x.Name))
                 {
                     throw new InvalidOperationException($"The WQL function '{name}' cannot be registered because a predicate of that name exists.");
                 }
@@ -418,6 +426,18 @@ namespace WebExpress.WebIndex
                 // the constraints of the definition exclude the item type
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Returns the name of a closed WQL function, read from an instance.
+        /// </summary>
+        /// <param name="functionType">The closed function type, or null.</param>
+        /// <returns>The name in lower case, or null without a type.</returns>
+        private static string WqlFunctionName(Type functionType)
+        {
+            return functionType is null
+                ? null
+                : ((IWqlExpressionNodeFilterFunction)Activator.CreateInstance(functionType)).Name?.ToLowerInvariant();
         }
 
         /// <summary>

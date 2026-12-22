@@ -117,8 +117,8 @@ namespace WebExpress.WebIndex.Wql
         public IEnumerable<IWqlAttribute<TIndexItem>> RegisteredAttributes => CustomAttributes.Values;
 
         /// <summary>
-        /// Returns the names of the registered scalar functions, which a prompt offers where a
-        /// value may stand.
+        /// Returns the names of all registered functions, scalar and set functions alike. A
+        /// prompt offers those not in <see cref="SetFunctionNames"/> where a value may stand.
         /// </summary>
         public IEnumerable<string> FunctionNames => Functions.Keys;
 

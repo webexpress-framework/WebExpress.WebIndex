@@ -2,6 +2,7 @@
 using WebExpress.WebIndex.Test.Fixture;
 using WebExpress.WebIndex.Wql;
 using WebExpress.WebIndex.Wql.Function;
+using WebExpress.WebIndex.Wql.Predicate;
 using Xunit;
 
 namespace WebExpress.WebIndex.Test.WQL
@@ -157,6 +158,64 @@ namespace WebExpress.WebIndex.Test.WQL
         }
 
         /// <summary>
+        /// Tests that an open generic function whose constraints name a trait of the item types
+        /// is registered and serves exactly the item types that carry the trait.
+        /// </summary>
+        [Fact]
+        public void IndexManagerRegistersConstrainedOpenGenerics()
+        {
+            // arrange
+            var manager = Fixture.IndexManager;
+
+            try
+            {
+                // act
+                manager.RegisterWqlFunction(typeof(TeamsFunction<>));
+
+                // validation
+                Assert.Contains("teams", manager.CreateWqlParser<TeamItem>().SetFunctionNames);
+                Assert.DoesNotContain("teams", manager.CreateWqlParser<OtherItem>().FunctionNames);
+                Assert.DoesNotContain("teams", manager.CreateWqlParser<UnitTestIndexTestDocumentA>().FunctionNames);
+            }
+            finally
+            {
+                manager.RemoveWqlFunction(typeof(TeamsFunction<>));
+            }
+
+            Assert.DoesNotContain("teams", manager.CreateWqlParser<TeamItem>().FunctionNames);
+        }
+
+        /// <summary>
+        /// Tests that a constrained open function is refused when a predicate of an item type
+        /// it admits carries its name, and registered beside one of a type it does not admit.
+        /// </summary>
+        [Fact]
+        public void IndexManagerChecksConstrainedOpenGenericsAgainstPredicates()
+        {
+            // arrange
+            var manager = Fixture.IndexManager;
+
+            try
+            {
+                manager.RegisterWqlPredicate<OtherItem>(new WqlPredicate<OtherItem>("teams", _ => x => true));
+
+                // act: OtherItem has no team, so the function does not reach its predicate
+                manager.RegisterWqlFunction(typeof(TeamsFunction<>));
+                manager.RemoveWqlFunction(typeof(TeamsFunction<>));
+                manager.RegisterWqlPredicate<TeamItem>(new WqlPredicate<TeamItem>("teams", _ => x => true));
+
+                // validation
+                Assert.Throws<InvalidOperationException>(() => manager.RegisterWqlFunction(typeof(TeamsFunction<>)));
+            }
+            finally
+            {
+                manager.RemoveWqlFunction(typeof(TeamsFunction<>));
+                manager.RemoveWqlPredicate<OtherItem>("teams");
+                manager.RemoveWqlPredicate<TeamItem>("teams");
+            }
+        }
+
+        /// <summary>
         /// Tests that the index manager closes an open generic function with the item type of
         /// every parser and that a closed function serves its own item type only.
         /// </summary>
@@ -253,6 +312,50 @@ namespace WebExpress.WebIndex.Test.WQL
             protected override IEnumerable<object> EvaluateSet(IReadOnlyList<object> arguments)
             {
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// A trait of the application's item types that a function may demand.
+        /// </summary>
+        public interface IHasTeam
+        {
+            /// <summary>
+            /// Returns the team.
+            /// </summary>
+            string Team { get; }
+        }
+
+        /// <summary>
+        /// An item type of no index that carries a team.
+        /// </summary>
+        public sealed class TeamItem : IIndexItem, IHasTeam
+        {
+            /// <summary>
+            /// Returns the id.
+            /// </summary>
+            public Guid Id { get; set; }
+
+            /// <summary>
+            /// Returns the team.
+            /// </summary>
+            public string Team { get; set; }
+        }
+
+        /// <summary>
+        /// A set function only for items that carry a team.
+        /// </summary>
+        public sealed class TeamsFunction<TIndexItem>() : WqlExpressionNodeFilterFunctionSet<TIndexItem>("teams", 0, 0)
+            where TIndexItem : IIndexItem, IHasTeam
+        {
+            /// <summary>
+            /// Returns the teams.
+            /// </summary>
+            /// <param name="arguments">The arguments, none.</param>
+            /// <returns>The teams.</returns>
+            protected override IEnumerable<object> EvaluateSet(IReadOnlyList<object> arguments)
+            {
+                return ["Ops"];
             }
         }
 
