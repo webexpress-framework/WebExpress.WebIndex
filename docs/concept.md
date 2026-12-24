@@ -1068,7 +1068,12 @@ index and sends it back to the client. The following BNF is used to illustrate t
 <PrimaryFilter>            ::= "(" <OrFilter> ")" | <Condition>
 <OrOperator>               ::= "or" | "||"
 <AndOperator>              ::= "and" | "&"
-<Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <SetOperator> <Function> | <Operand> <RangeOperator> <Parameter> "and" <Parameter>
+<Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <SetOperator> <Function> | <Operand> <RangeOperator> <Parameter> "and" <Parameter> | <HistoryCondition>
+<HistoryCondition>         ::= <Attribute> <HistoryOperator> <Parameter> <HistoryQualifiers> | <Attribute> <HistorySetOperator> "(" <Parameter> <ParameterNext> ")" <HistoryQualifiers> | <Attribute> "changed" <HistoryQualifiers>
+<HistoryOperator>          ::= "was" | "was not"
+<HistorySetOperator>       ::= "was in" | "was not in"
+<HistoryQualifiers>        ::= <HistoryQualifier> <HistoryQualifiers> | ε
+<HistoryQualifier>         ::= "after" <Parameter> | "before" <Parameter> | "during" "(" <Parameter> "," <Parameter> ")" | "by" <Parameter>
 <Operand>                  ::= <Attribute> | <Function>
 <Attribute>                ::= <Name> | <Name> "." <Attribute>
 <Parameter>                ::= <Function> | <Literal> | <Attribute>
@@ -1580,6 +1585,51 @@ be a path attribute and may resolve its conditions itself, so a path may be of a
 (`Manufacturer.Supplier.Name`). `Members` lists the names a path continues with, which the lookahead of a
 prompt offers after the dot. `FindAttribute(name)` answers the registered attribute a name denotes, a path
 included.
+
+## Former values
+The index holds the values of the present. A statement asks for those of the past once a history provider
+is registered:
+
+```wql
+Assignee was 'Max'
+Assignee was in ('Max', 'Erika') during ('2026-01-01', '2026-03-31')
+State changed after '2026-01-01' by 'Erika'
+```
+
+|Condition                 |Finds the items
+|--------------------------|----------------------------------------------------------------
+|`X was v`                 |that hold or held the value at some time; `null` asks for no value
+|`X was not v`             |that never held it
+|`X was in (a, b)`         |that held one of the values
+|`X was not in (a, b)`     |that never held any of them
+|`X changed`               |whose value was changed
+
+Qualifiers follow the condition in any order, each kind once:
+
+|Qualifier         |Narrows to
+|------------------|----------------------------------------------------------------
+|`after d`         |the time later than the moment
+|`before d`        |the time earlier than the moment
+|`during (a, b)`   |the time from the first to the second moment, both included; a second date without a time (or `day()`) counts its whole day, a written midnight is a moment
+|`by n`            |the changes this author made
+
+A value is held from the change that set it to the next one, so `was` with a period finds the items that held 
+the value within the period, not only those it was set in. Values compare as with `=`. `was not` is the 
+negation of the whole condition, qualifiers included. A period that ends before it begins is a statement error. A date is taken as written; the moments a provider 
+receives are UTC.
+
+The application answers these conditions with an `IWqlHistoryProvider<TIndexItem>`: `Supports(attribute)` tells 
+whether the history of an attribute is recorded, `Find(query)` returns the ids of the items a `WqlHistoryQuery` 
+holds for (`Attribute`, `Type`, `Matches`, `From`, `Until`, `IsAuthor`; `Overlaps(start, end)` judges the time a 
+value was held, `Contains(moment)` the time of a change). `Matches` is null for `changed`; a negation is turned 
+around by the statement and never reaches the provider. The provider is registered with 
+`IndexManager.RegisterWqlHistory<TIndexItem>(provider)` for the statements the manager reads, or set as 
+`HistoryProvider` of a parser. Without one, and for an attribute it does not support, the condition is a 
+statement error.
+
+Like a predicate, the condition is bound to a set of ids when the statement is parsed: it runs in memory, in the 
+index path and in a translatable query alike, and a statement holding one is not to be cached. The conditions 
+implement `IWqlHistoryCondition<TIndexItem>`.
 
 ```wql
 Manufacturer.Description ~ 'printer'

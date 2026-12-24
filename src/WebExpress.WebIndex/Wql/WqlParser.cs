@@ -211,6 +211,11 @@ namespace WebExpress.WebIndex.Wql
             RegisterCondition<WqlExpressionNodeFilterConditionSetNotIn<TIndexItem>>();
             RegisterCondition<WqlExpressionNodeFilterConditionRangeBetween<TIndexItem>>();
             RegisterCondition<WqlExpressionNodeFilterConditionRangeNotBetween<TIndexItem>>();
+            RegisterCondition<WqlExpressionNodeFilterConditionBinaryWas<TIndexItem>>();
+            RegisterCondition<WqlExpressionNodeFilterConditionBinaryWasNot<TIndexItem>>();
+            RegisterCondition<WqlExpressionNodeFilterConditionSetWasIn<TIndexItem>>();
+            RegisterCondition<WqlExpressionNodeFilterConditionSetWasNotIn<TIndexItem>>();
+            RegisterCondition<WqlExpressionNodeFilterConditionChanged<TIndexItem>>();
 
             RegisterFunction<WqlExpressionNodeFilterFunctionDay<TIndexItem>>();
             RegisterFunction<WqlExpressionNodeFilterFunctionNow<TIndexItem>>();
@@ -545,7 +550,7 @@ namespace WebExpress.WebIndex.Wql
 
             return new WqlExpressionNodeFilter<TIndexItem>
             {
-                Condition = ParseCondition(tokenQueue, ilaQueue, errors, FilterFollowers(deep))
+                Condition = ParseHistoryCondition(tokenQueue, ilaQueue, errors, FilterFollowers(deep), bind)
             };
         }
 
@@ -972,6 +977,11 @@ namespace WebExpress.WebIndex.Wql
                     instance.OperatorToken = operatorToken;
                 }
 
+                if (instance is IWqlHistoryCondition<TIndexItem>)
+                {
+                    followers = [.. followers, WqlExpressionType.HistoryQualifier];
+                }
+
                 if (instance is WqlExpressionNodeFilterConditionBinary<TIndexItem> binary)
                 {
                     ilaQueue.Enqueue(new WqlLookaheadToken(operatorToken, WqlExpressionType.Operator)
@@ -1054,6 +1064,14 @@ namespace WebExpress.WebIndex.Wql
                     });
 
                     range.Upper = ParseParameter(tokenQueue, ilaQueue, true, followers);
+                }
+                else if (instance is IWqlHistoryCondition<TIndexItem>)
+                {
+                    // changed compares with no value
+                    ilaQueue.Enqueue(new WqlLookaheadToken(operatorToken, WqlExpressionType.Operator)
+                    {
+                        ExpectedNextTokens = followers
+                    });
                 }
                 else
                 {

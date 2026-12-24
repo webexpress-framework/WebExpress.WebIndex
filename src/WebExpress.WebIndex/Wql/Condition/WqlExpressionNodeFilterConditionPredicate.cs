@@ -63,7 +63,7 @@ namespace WebExpress.WebIndex.Wql.Condition
         /// <returns>The condition expression.</returns>
         public override Expression ToExpression(ParameterExpression param)
         {
-            return new Rebind(_condition.Parameters[0], param).Visit(_condition.Body);
+            return new WqlParameterRebinder(_condition.Parameters[0], param).Visit(_condition.Body);
         }
 
         /// <summary>
@@ -73,24 +73,6 @@ namespace WebExpress.WebIndex.Wql.Condition
         public override string ToString()
         {
             return $"{Name}({string.Join(", ", _parameters.Select(x => x.ToString()))})";
-        }
-
-        /// <summary>
-        /// Puts the statement's item parameter in place of the predicate's own.
-        /// </summary>
-        /// <param name="from">The parameter of the predicate's expression.</param>
-        /// <param name="to">The item parameter of the statement.</param>
-        private sealed class Rebind(ParameterExpression from, ParameterExpression to) : ExpressionVisitor
-        {
-            /// <summary>
-            /// Replaces the parameter.
-            /// </summary>
-            /// <param name="node">The parameter.</param>
-            /// <returns>The replacement.</returns>
-            protected override Expression VisitParameter(ParameterExpression node)
-            {
-                return node == from ? to : base.VisitParameter(node);
-            }
         }
     }
 }

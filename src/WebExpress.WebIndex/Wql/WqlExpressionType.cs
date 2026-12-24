@@ -92,6 +92,12 @@
         /// after in and not in. It is a type of its own, apart from a scalar function, because
         /// a prompt offers it only there.
         /// </summary>
-        SetFunction
+        SetFunction,
+
+        /// <summary>
+        /// Represents a word that narrows a condition on former values: after, before, during
+        /// and by.
+        /// </summary>
+        HistoryQualifier
     }
 }

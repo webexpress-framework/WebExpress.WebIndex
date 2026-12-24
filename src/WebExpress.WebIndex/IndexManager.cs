@@ -10,6 +10,7 @@ using WebExpress.WebIndex.Term;
 using WebExpress.WebIndex.Term.Pipeline;
 using WebExpress.WebIndex.Wql;
 using WebExpress.WebIndex.Wql.Function;
+using WebExpress.WebIndex.Wql.History;
 using WebExpress.WebIndex.Wql.Predicate;
 
 [assembly: InternalsVisibleTo("WebExpress.WebIndex.Test")]
@@ -30,6 +31,10 @@ namespace WebExpress.WebIndex
         // Func<IEnumerable<IWqlAttribute<TIndexItem>>> of the key's item type, asked anew for
         // every parser since the attributes they answer may change while the host runs
         private readonly List<(Type Item, Delegate Source)> _wqlAttributeSources = [];
+
+        // per item type the provider of the former values, an IWqlHistoryProvider<TIndexItem> of
+        // the key's item type
+        private readonly Dictionary<Type, object> _wqlHistories = [];
 
         // per item type the registrations a new parser receives, built once from the registered
         // functions and predicates and dropped when one of them changes, so a parse pays no
@@ -300,6 +305,39 @@ namespace WebExpress.WebIndex
         }
 
         /// <summary>
+        /// Registers what answers the conditions on former values (<c>was</c>, <c>changed</c>) of
+        /// the statements over one item type. An item type has one history, so a provider replaces
+        /// the one registered before.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type whose history is answered.</typeparam>
+        /// <param name="provider">The provider.</param>
+        public void RegisterWqlHistory<TIndexItem>(IWqlHistoryProvider<TIndexItem> provider)
+            where TIndexItem : IIndexItem
+        {
+            ArgumentNullException.ThrowIfNull(provider);
+
+            lock (_syncWql)
+            {
+                _wqlHistories[typeof(TIndexItem)] = provider;
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Unregisters the provider of the former values of an item type.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type.</typeparam>
+        public void RemoveWqlHistory<TIndexItem>()
+            where TIndexItem : IIndexItem
+        {
+            lock (_syncWql)
+            {
+                _wqlHistories.Remove(typeof(TIndexItem));
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
         /// Creates a parser that knows the registered functions, predicates and attributes of the
         /// item type, so a statement given as text may use them.
         /// </summary>
@@ -354,8 +392,12 @@ namespace WebExpress.WebIndex
                 .Where(x => x.Item == typeof(TIndexItem))
                 .Select(x => (Func<IEnumerable<IWqlAttribute<TIndexItem>>>)x.Source)];
 
+            var history = _wqlHistories.GetValueOrDefault(typeof(TIndexItem)) as IWqlHistoryProvider<TIndexItem>;
+
             return parser =>
             {
+                parser.HistoryProvider = history;
+
                 foreach (var function in functions)
                 {
                     function(parser);
