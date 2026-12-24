@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Collections.Generic;
+using System.Globalization;
 
 namespace WebExpress.WebIndex.Wql
 {
@@ -26,6 +27,12 @@ namespace WebExpress.WebIndex.Wql
         /// Returns the errors that arose during parsing.
         /// </summary>
         public string Message { get; internal set; }
+
+        /// <summary>
+        /// Returns the values the placeholders of the message stand for, such as the name of an
+        /// unknown type a predicate refused. A caller translates the message together with them.
+        /// </summary>
+        public IReadOnlyList<object> Arguments { get; internal set; } = [];
 
         /// <summary>
         /// Initializes a new instance of the class.

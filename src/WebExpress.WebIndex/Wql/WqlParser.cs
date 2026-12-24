@@ -242,7 +242,9 @@ namespace WebExpress.WebIndex.Wql
         /// wql input. The method determines which portion of the input is syntactically
         /// valid so far and which tokens would be permissible at the current position.
         /// Semantic errors, such as an unknown attribute, do not stop the analysis, since a
-        /// statement being typed passes through them on its way to a valid one.
+        /// statement being typed passes through them on its way to a valid one. The predicates
+        /// are not bound, so arguments a predicate would refuse are reported by
+        /// <see cref="Parse(string)"/> only.
         /// </summary>
         /// <param name="input">The input WQL string.</param>
         /// <returns>
@@ -261,7 +263,9 @@ namespace WebExpress.WebIndex.Wql
                 EnsureWithinLimits(tokens);
 
                 // try parsing the current slice.
-                Parse(input, tokens, ilaQueue, []);
+                // the predicates stay unbound: binding looks their ids up, which is work for the
+                // statement that runs and not for every key typed into a prompt
+                Parse(input, tokens, ilaQueue, [], false);
             }
             catch (Exception)
             {
@@ -302,7 +306,7 @@ namespace WebExpress.WebIndex.Wql
                 var tokens = Tokenize(input);
                 EnsureWithinLimits(tokens);
 
-                var statement = Parse(input, tokens, ilaQueue, errors);
+                var statement = Parse(input, tokens, ilaQueue, errors, true);
 
                 if (errors.Count > 0)
                 {
@@ -320,6 +324,7 @@ namespace WebExpress.WebIndex.Wql
                     {
                         Culture = Culture,
                         Message = ex.Message,
+                        Arguments = ex.Arguments,
                         Position = ex.AtEnd ? input?.Length ?? 0 : ex.Token.FirstOrDefault()?.Offset ?? 0,
                         Length = ex.AtEnd ? 0 : ex.Token.FirstOrDefault()?.Length ?? 0
                     }
@@ -350,8 +355,9 @@ namespace WebExpress.WebIndex.Wql
         /// The incremental lookahead analysis stack to record the attribute token.
         /// </param>
         /// <param name="errors">The list that collects the semantic errors.</param>
+        /// <param name="bind">Whether the predicates are bound; an analysis reads the syntax only.</param>
         /// <returns>The parsed statement with possible error information.</returns>
-        private WqlStatement<TIndexItem> Parse(string input, Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors)
+        private WqlStatement<TIndexItem> Parse(string input, Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, bool bind)
         {
             var wql = new WqlStatement<TIndexItem>(input)
             {
@@ -368,7 +374,7 @@ namespace WebExpress.WebIndex.Wql
                 return wql;
             }
 
-            wql.Filter = ParseFilter(tokenQueue, ilaQueue, errors);
+            wql.Filter = ParseFilter(tokenQueue, ilaQueue, errors, bind);
             wql.Order = ParseOrder(tokenQueue, ilaQueue, errors);
             wql.Partitioning = ParsePartitioning(tokenQueue, ilaQueue);
 
@@ -392,8 +398,9 @@ namespace WebExpress.WebIndex.Wql
         /// The incremental lookahead analysis stack to record the attribute token.
         /// </param>
         /// <param name="errors">The list that collects the semantic errors.</param>
+        /// <param name="bind">Whether the predicates are bound; an analysis reads the syntax only.</param>
         /// <returns>The filter node or null.</returns>
-        private WqlExpressionNodeFilter<TIndexItem> ParseFilter(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors)
+        private WqlExpressionNodeFilter<TIndexItem> ParseFilter(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, bool bind)
         {
             if (PeekToken(tokenQueue, "order") ||
                 PeekToken(tokenQueue, "orderby") ||
@@ -403,7 +410,7 @@ namespace WebExpress.WebIndex.Wql
                 return null;
             }
 
-            return ParseOr(tokenQueue, ilaQueue, errors, 0);
+            return ParseOr(tokenQueue, ilaQueue, errors, 0, bind);
         }
 
         /// <summary>
@@ -417,10 +424,11 @@ namespace WebExpress.WebIndex.Wql
         /// The number of enclosing parentheses, which decides whether a completed condition
         /// may be followed by a closing parenthesis or by the order and partitioning clauses.
         /// </param>
+        /// <param name="bind">Whether the predicates are bound; an analysis reads the syntax only.</param>
         /// <returns>The filter node.</returns>
-        private WqlExpressionNodeFilter<TIndexItem> ParseOr(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep)
+        private WqlExpressionNodeFilter<TIndexItem> ParseOr(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep, bool bind)
         {
-            var filter = ParseAnd(tokenQueue, ilaQueue, errors, deep);
+            var filter = ParseAnd(tokenQueue, ilaQueue, errors, deep, bind);
 
             while (PeekToken(tokenQueue, "or") || PeekToken(tokenQueue, "||"))
             {
@@ -428,7 +436,7 @@ namespace WebExpress.WebIndex.Wql
                 {
                     LeftFilter = filter,
                     LogicalOperator = ParseLogicalOperatorWithLookahead(tokenQueue, ilaQueue),
-                    RightFilter = ParseAnd(tokenQueue, ilaQueue, errors, deep)
+                    RightFilter = ParseAnd(tokenQueue, ilaQueue, errors, deep, bind)
                 };
             }
 
@@ -442,10 +450,11 @@ namespace WebExpress.WebIndex.Wql
         /// <param name="ilaQueue">The lookahead token queue.</param>
         /// <param name="errors">The list that collects the semantic errors.</param>
         /// <param name="deep">The number of enclosing parentheses.</param>
+        /// <param name="bind">Whether the predicates are bound; an analysis reads the syntax only.</param>
         /// <returns>The filter node.</returns>
-        private WqlExpressionNodeFilter<TIndexItem> ParseAnd(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep)
+        private WqlExpressionNodeFilter<TIndexItem> ParseAnd(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep, bool bind)
         {
-            var filter = ParseNot(tokenQueue, ilaQueue, errors, deep);
+            var filter = ParseNot(tokenQueue, ilaQueue, errors, deep, bind);
 
             while (PeekToken(tokenQueue, "and") || PeekToken(tokenQueue, "&"))
             {
@@ -453,7 +462,7 @@ namespace WebExpress.WebIndex.Wql
                 {
                     LeftFilter = filter,
                     LogicalOperator = ParseLogicalOperatorWithLookahead(tokenQueue, ilaQueue),
-                    RightFilter = ParseNot(tokenQueue, ilaQueue, errors, deep)
+                    RightFilter = ParseNot(tokenQueue, ilaQueue, errors, deep, bind)
                 };
             }
 
@@ -467,12 +476,13 @@ namespace WebExpress.WebIndex.Wql
         /// <param name="ilaQueue">The lookahead token queue.</param>
         /// <param name="errors">The list that collects the semantic errors.</param>
         /// <param name="deep">The number of enclosing parentheses.</param>
+        /// <param name="bind">Whether the predicates are bound; an analysis reads the syntax only.</param>
         /// <returns>The filter node.</returns>
-        private WqlExpressionNodeFilter<TIndexItem> ParseNot(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep)
+        private WqlExpressionNodeFilter<TIndexItem> ParseNot(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep, bool bind)
         {
             if (!PeekToken(tokenQueue, "not"))
             {
-                return ParsePrimary(tokenQueue, ilaQueue, errors, deep);
+                return ParsePrimary(tokenQueue, ilaQueue, errors, deep, bind);
             }
 
             var notToken = ReadToken(tokenQueue);
@@ -484,7 +494,7 @@ namespace WebExpress.WebIndex.Wql
 
             return new WqlExpressionNodeFilterNot<TIndexItem>
             {
-                NegatedFilter = ParseNot(tokenQueue, ilaQueue, errors, deep)
+                NegatedFilter = ParseNot(tokenQueue, ilaQueue, errors, deep, bind)
             };
         }
 
@@ -495,8 +505,9 @@ namespace WebExpress.WebIndex.Wql
         /// <param name="ilaQueue">The lookahead token queue.</param>
         /// <param name="errors">The list that collects the semantic errors.</param>
         /// <param name="deep">The number of enclosing parentheses.</param>
+        /// <param name="bind">Whether the predicates are bound; an analysis reads the syntax only.</param>
         /// <returns>The filter node.</returns>
-        private WqlExpressionNodeFilter<TIndexItem> ParsePrimary(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep)
+        private WqlExpressionNodeFilter<TIndexItem> ParsePrimary(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, int deep, bool bind)
         {
             if (PeekToken(tokenQueue, "("))
             {
@@ -506,7 +517,7 @@ namespace WebExpress.WebIndex.Wql
                     ExpectedNextTokens = ConditionStarts
                 });
 
-                var filter = ParseOr(tokenQueue, ilaQueue, errors, deep + 1);
+                var filter = ParseOr(tokenQueue, ilaQueue, errors, deep + 1, bind);
 
                 var closeToken = ReadToken(tokenQueue, ")")
                     ?? throw new WqlParseException
@@ -528,7 +539,7 @@ namespace WebExpress.WebIndex.Wql
             {
                 return new WqlExpressionNodeFilter<TIndexItem>
                 {
-                    Condition = ParsePredicate(predicate, tokenQueue, ilaQueue, FilterFollowers(deep))
+                    Condition = ParsePredicate(predicate, tokenQueue, ilaQueue, errors, FilterFollowers(deep), deep, bind)
                 };
             }
 
@@ -544,9 +555,12 @@ namespace WebExpress.WebIndex.Wql
         /// <param name="predicate">The called predicate.</param>
         /// <param name="tokenQueue">The token queue.</param>
         /// <param name="ilaQueue">The lookahead token queue.</param>
+        /// <param name="errors">The list that collects the semantic errors.</param>
         /// <param name="followers">The token types that may follow the completed call.</param>
+        /// <param name="deep">The number of enclosing parentheses.</param>
+        /// <param name="bind">Whether the predicate is bound; an analysis reads the syntax only.</param>
         /// <returns>The condition the call stands for.</returns>
-        private WqlExpressionNodeFilterConditionPredicate<TIndexItem> ParsePredicate(IWqlPredicate<TIndexItem> predicate, Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, WqlExpressionType[] followers)
+        private WqlExpressionNodeFilterConditionPredicate<TIndexItem> ParsePredicate(IWqlPredicate<TIndexItem> predicate, Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, WqlExpressionType[] followers, int deep, bool bind)
         {
             var nameToken = ReadToken(tokenQueue);
 
@@ -555,7 +569,9 @@ namespace WebExpress.WebIndex.Wql
                 ExpectedNextTokens = [WqlExpressionType.OpenParenthesis]
             });
 
-            var parameters = ParseArguments(tokenQueue, ilaQueue, followers, false);
+            var errorCount = errors.Count;
+            var nodes = ParsePredicateArguments(predicate, tokenQueue, ilaQueue, errors, followers, deep, bind);
+            var parameters = nodes.OfType<WqlExpressionNodeParameter<TIndexItem>>().ToList();
 
             // the condition is bound once, at parse time, so an argument has to be known by then
             if (parameters.Any(x => !x.IsConstant))
@@ -572,7 +588,14 @@ namespace WebExpress.WebIndex.Wql
                 throw new WqlParseException(fault.Message, fault.Token);
             }
 
-            var arguments = parameters.Select(ToPredicateArgument).ToArray();
+            // a subquery with a semantic error cannot be executed; the error already refuses the
+            // statement, so the predicate is not asked
+            if (!bind || errors.Count > errorCount)
+            {
+                return new WqlExpressionNodeFilterConditionPredicate<TIndexItem>(predicate.Name.ToLowerInvariant(), nodes, [], x => false, null);
+            }
+
+            var arguments = nodes.Select(ToPredicateArgument).ToArray();
             System.Linq.Expressions.Expression<Func<TIndexItem, bool>> condition;
             HashSet<Guid> ids = null;
 
@@ -588,6 +611,11 @@ namespace WebExpress.WebIndex.Wql
                     condition = predicate.Bind(arguments);
                 }
             }
+            catch (WqlPredicateArgumentException ex)
+            {
+                // the predicate says itself what is wrong with the call
+                throw new WqlParseException(ex.MessageKey, nameToken) { Arguments = ex.Arguments };
+            }
             catch (Exception ex) when (IsArgumentFault(ex))
             {
                 throw new WqlParseException("webexpress.webindex:wql.predicate_failed", nameToken);
@@ -597,8 +625,160 @@ namespace WebExpress.WebIndex.Wql
                 throw new WqlPredicateException(predicate.Name, ex);
             }
 
-            return new WqlExpressionNodeFilterConditionPredicate<TIndexItem>(predicate.Name.ToLowerInvariant(), parameters, arguments, condition
+            return new WqlExpressionNodeFilterConditionPredicate<TIndexItem>(predicate.Name.ToLowerInvariant(), nodes, arguments, condition
                 ?? throw new WqlParseException("webexpress.webindex:wql.predicate_failed", nameToken), ids);
+        }
+
+        /// <summary>
+        /// Parses the parenthesized arguments of a predicate call. An argument is a constant or,
+        /// where the predicate accepts one, a condition over the items
+        /// (<see cref="WqlSubquery{TIndexItem}"/>).
+        /// </summary>
+        /// <param name="predicate">The called predicate.</param>
+        /// <param name="tokenQueue">The token queue.</param>
+        /// <param name="ilaQueue">The lookahead token queue.</param>
+        /// <param name="errors">The list that collects the semantic errors.</param>
+        /// <param name="followers">The token types that may follow the completed call.</param>
+        /// <param name="deep">The number of enclosing parentheses.</param>
+        /// <param name="bind">Whether the predicates of a subquery are bound.</param>
+        /// <returns>The arguments: parameters and, for a subquery, filters.</returns>
+        private List<IWqlExpressionNode<TIndexItem>> ParsePredicateArguments(IWqlPredicate<TIndexItem> predicate, Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, WqlExpressionType[] followers, int deep, bool bind)
+        {
+            var nodes = new List<IWqlExpressionNode<TIndexItem>>();
+            var openToken = ReadToken(tokenQueue, "(");
+
+            WqlExpressionType[] starts(int index) => predicate.AcceptsSubquery(index)
+                ? [.. ConditionStarts, WqlExpressionType.Parameter]
+                : [WqlExpressionType.Parameter];
+
+            ilaQueue.Enqueue(new WqlLookaheadToken(openToken, WqlExpressionType.OpenParenthesis)
+            {
+                ExpectedNextTokens = [.. starts(0), WqlExpressionType.Quotation, WqlExpressionType.CloseParenthesis]
+            });
+
+            if (!PeekToken(tokenQueue, ")"))
+            {
+                nodes.Add(ParseArgument());
+
+                while (PeekToken(tokenQueue, ","))
+                {
+                    var separatorToken = ReadToken(tokenQueue, ",");
+
+                    ilaQueue.Enqueue(new WqlLookaheadToken(separatorToken, WqlExpressionType.Separator)
+                    {
+                        ExpectedNextTokens = starts(nodes.Count)
+                    });
+
+                    nodes.Add(ParseArgument());
+                }
+            }
+
+            if (!PeekToken(tokenQueue, ")"))
+            {
+                // at the end of the input the open parenthesis is what is left unclosed
+                throw new WqlParseException
+                (
+                    "webexpress.webindex:wql.expected_close_parenthesis",
+                    PeekToken(tokenQueue) ?? openToken
+                );
+            }
+
+            var closeToken = ReadToken(tokenQueue, ")");
+
+            ilaQueue.Enqueue(new WqlLookaheadToken(closeToken, WqlExpressionType.CloseParenthesis)
+            {
+                ExpectedNextTokens = followers
+            });
+
+            return nodes;
+
+            IWqlExpressionNode<TIndexItem> ParseArgument()
+            {
+                var conditional = predicate.AcceptsSubquery(nodes.Count);
+
+                if (!conditional || !PeekSubquery(tokenQueue))
+                {
+                    var parameter = ParseParameter(tokenQueue, ilaQueue, true, ListFollowers);
+
+                    // the function may still become the left side of a condition; one that reads
+                    // the item has no value of its own and can become nothing else
+                    if (conditional && parameter.Function is not (null or WqlExpressionNodeFilterFunctionSet<TIndexItem>))
+                    {
+                        ilaQueue.LastOrDefault()?.Expect(parameter.IsConstant
+                            ? [WqlExpressionType.Operator, .. ListFollowers]
+                            : [WqlExpressionType.Operator]);
+                    }
+
+                    return parameter;
+                }
+
+                var filter = ParseOr(tokenQueue, ilaQueue, errors, deep + 1, bind);
+
+                // unlike a group, a subquery may be followed by the next argument
+                if (ilaQueue.LastOrDefault() is { } last)
+                {
+                    last.Expect([.. last.ExpectedNextTokens, WqlExpressionType.Separator]);
+                }
+
+                return filter;
+            }
+        }
+
+        /// <summary>
+        /// Peeks whether the next argument of a predicate is a condition and not a value. A
+        /// quoted text, a number, a single word and a function call standing alone are values;
+        /// a predicate call, a group, a negation and whatever goes on behind its first operand
+        /// are conditions. A word at the end of the input counts as the begin of a condition, so
+        /// a prompt completes the attribute being typed.
+        /// </summary>
+        /// <param name="tokenQueue">The token queue.</param>
+        /// <returns>True if a condition follows, otherwise false.</returns>
+        private bool PeekSubquery(Queue<WqlToken> tokenQueue)
+        {
+            var first = PeekToken(tokenQueue)?.Value;
+
+            if (first is null or "\"" or "'" or "," or ")" || PeekToken(tokenQueue, DoubleRegex()))
+            {
+                return false;
+            }
+
+            if (first == "(" || PeekToken(tokenQueue, "not"))
+            {
+                return true;
+            }
+
+            if (!PeekFunctionCall(tokenQueue))
+            {
+                return tokenQueue.ElementAtOrDefault(1)?.Value is not ("," or ")");
+            }
+
+            if (Predicates.ContainsKey(first))
+            {
+                return true;
+            }
+
+            // what follows the closing parenthesis of the function tells its value from a
+            // condition on it
+            var depth = 0;
+            var closed = false;
+
+            foreach (var token in tokenQueue.Skip(1))
+            {
+                if (closed)
+                {
+                    return token.Value is not ("," or ")");
+                }
+
+                if (token.IsQuotedContent)
+                {
+                    continue;
+                }
+
+                depth += token.Value switch { "(" => 1, ")" => -1, _ => 0 };
+                closed = depth == 0;
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -606,11 +786,16 @@ namespace WebExpress.WebIndex.Wql
         /// it was written in, which a double would round for a large id; a whole number arrives
         /// as a long, the type an id or a count is read as.
         /// </summary>
-        /// <param name="parameter">The constant argument.</param>
-        /// <returns>The value.</returns>
-        private static object ToPredicateArgument(WqlExpressionNodeParameter<TIndexItem> parameter)
+        /// <param name="node">The constant argument, or the filter of a subquery.</param>
+        /// <returns>The value, or the <see cref="WqlSubquery{TIndexItem}"/>.</returns>
+        private static object ToPredicateArgument(IWqlExpressionNode<TIndexItem> node)
         {
-            var value = parameter.GetExactValue();
+            if (node is WqlExpressionNodeFilter<TIndexItem> filter)
+            {
+                return new WqlSubquery<TIndexItem>(filter);
+            }
+
+            var value = ((WqlExpressionNodeParameter<TIndexItem>)node).GetExactValue();
 
             return value is decimal number && number == decimal.Truncate(number) && number >= long.MinValue && number <= long.MaxValue
                 ? (long)number
@@ -630,18 +815,14 @@ namespace WebExpress.WebIndex.Wql
         }
 
         /// <summary>
-        /// Parses the parenthesized arguments of a function or predicate call, from the opening to
+        /// Parses the parenthesized arguments of a function call, from the opening to
         /// the closing parenthesis, and records them for the lookahead analysis.
         /// </summary>
         /// <param name="tokenQueue">The token queue.</param>
         /// <param name="ilaQueue">The lookahead token queue.</param>
         /// <param name="followers">The token types that may follow the completed call.</param>
-        /// <param name="callable">
-        /// Whether an argument may be a function call. The arguments of a predicate are bound once,
-        /// at parse time, so they have to be constants and no call is offered among them.
-        /// </param>
         /// <returns>The arguments.</returns>
-        private List<WqlExpressionNodeParameter<TIndexItem>> ParseArguments(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, WqlExpressionType[] followers, bool callable)
+        private List<WqlExpressionNodeParameter<TIndexItem>> ParseArguments(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, WqlExpressionType[] followers)
         {
             var parameters = new List<WqlExpressionNodeParameter<TIndexItem>>();
             var openToken = ReadToken(tokenQueue, "(");
@@ -661,9 +842,7 @@ namespace WebExpress.WebIndex.Wql
 
                     ilaQueue.Enqueue(new WqlLookaheadToken(separatorToken, WqlExpressionType.Separator)
                     {
-                        ExpectedNextTokens = callable
-                            ? [WqlExpressionType.Parameter, WqlExpressionType.Function]
-                            : [WqlExpressionType.Parameter]
+                        ExpectedNextTokens = [WqlExpressionType.Parameter, WqlExpressionType.Function]
                     });
 
                     parameters.Add(ParseParameter(tokenQueue, ilaQueue, true, ListFollowers));
@@ -1147,6 +1326,11 @@ namespace WebExpress.WebIndex.Wql
 
                 return parameter;
             }
+            else if (functionOrValueToken?.Value == ",")
+            {
+                // a separator stands where the value is missing; a comma as value is quoted
+                throw new WqlParseException("webexpress.webindex:wql.expected_value", functionOrValueToken);
+            }
             else if (functionOrValueToken?.Value is "(" or ")" ||
                 functionOrValueToken?.Value?.ToLowerInvariant() is "and" or "&" or "or" or "||")
             {
@@ -1330,7 +1514,7 @@ namespace WebExpress.WebIndex.Wql
                 }
 
                 instance.Token = nameToken;
-                instance.Parameters = ParseArguments(tokenQueue, ilaQueue, followers, true);
+                instance.Parameters = ParseArguments(tokenQueue, ilaQueue, followers);
 
                 return instance;
             }

@@ -23,7 +23,18 @@ namespace WebExpress.WebIndex.Wql
         /// Returns the set of tokens that would be syntactically valid at the
         /// current position (lookahead).
         /// </summary>
-        public IEnumerable<WqlExpressionType> ExpectedNextTokens { get; init; } = [];
+        public IEnumerable<WqlExpressionType> ExpectedNextTokens { get => _expectedNextTokens; init => _expectedNextTokens = value; }
+
+        private IEnumerable<WqlExpressionType> _expectedNextTokens = [];
+
+        /// <summary>
+        /// Replaces the types that may follow, where the surrounding construct tells them.
+        /// </summary>
+        /// <param name="types">The types.</param>
+        internal void Expect(IEnumerable<WqlExpressionType> types)
+        {
+            _expectedNextTokens = types;
+        }
 
         /// <summary>
         /// Initializes a new instance of the class using the specified WqlToken.

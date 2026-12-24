@@ -1507,6 +1507,29 @@ missing key or a missing index. Any other exception, such as the timeout of a lo
 statement: `Parse` passes it on as a `WqlPredicateException` with the original as inner exception, rather
 than reporting an error that would read as an empty result.
 
+A predicate that knows what is wrong says so with a `WqlPredicateArgumentException(messageKey, values)`,
+which is an `ArgumentException`: its message replaces the general `wql.predicate_failed` as the `Message`
+of the error, and `WqlExpressionError.Arguments` carries the values its placeholders stand for.
+
+An argument may also be a condition over the items, where the predicate accepts one
+(`AcceptsSubquery(index)`, or the third parameter of `WqlPredicate` and `WqlIdPredicate`). The call then
+receives a `WqlSubquery<TIndexItem>`, which `ToQuery(mode)` and `ToExpression(mode)` turn into what the
+predicate asks its items with:
+
+```csharp
+parser.RegisterPredicate(new WqlIdPredicate<Issue>("linkedWith", arguments =>
+    Links.Of(((WqlSubquery<Issue>)arguments[0]).ToQuery(WqlQueryMode.Translatable)), index => index == 0));
+
+parser.Parse("linkedWith(state = 'open' and within('SD-12'), 'blocks')");
+```
+
+A quoted text, a number, a single word and a function call standing alone stay values at such a position.
+A semantic error within the condition refuses the whole statement, and the predicate is not asked. The
+limits of the statement (`MaxNestingDepth`, `MaxLogicalOperators`) count the condition in.
+
+`Analyze` reads the syntax only and binds no predicate, since a prompt analyses the statement after every
+key; whether a predicate knows its arguments is told by `Parse`.
+
 A statement prints a call as written, `within('SD-12')`, in a form the parser reads back. The name of a
 predicate has the form of an attribute name and may not be the name of a scalar function, which the
 predicate would hide; registering such a name throws, and so does registering a function under the

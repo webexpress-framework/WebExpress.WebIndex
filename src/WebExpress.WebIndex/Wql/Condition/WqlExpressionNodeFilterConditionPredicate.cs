@@ -14,7 +14,7 @@ namespace WebExpress.WebIndex.Wql.Condition
         where TIndexItem : IIndexItem
     {
         private readonly Expression<Func<TIndexItem, bool>> _condition;
-        private readonly IReadOnlyList<WqlExpressionNodeParameter<TIndexItem>> _parameters;
+        private readonly IReadOnlyList<IWqlExpressionNode<TIndexItem>> _parameters;
         private readonly IReadOnlySet<Guid> _ids;
 
         /// <summary>
@@ -23,7 +23,7 @@ namespace WebExpress.WebIndex.Wql.Condition
         public string Name { get; }
 
         /// <summary>
-        /// Gets the argument values the predicate was bound with.
+        /// Gets the argument values the predicate was bound with; empty where it was not bound.
         /// </summary>
         public IReadOnlyList<object> Arguments { get; }
 
@@ -35,7 +35,7 @@ namespace WebExpress.WebIndex.Wql.Condition
         /// <param name="arguments">The argument values the predicate was bound with.</param>
         /// <param name="condition">The bound condition.</param>
         /// <param name="ids">The ids the condition holds for, if the predicate names them; the index then answers without a scan.</param>
-        internal WqlExpressionNodeFilterConditionPredicate(string name, IReadOnlyList<WqlExpressionNodeParameter<TIndexItem>> parameters, IReadOnlyList<object> arguments, Expression<Func<TIndexItem, bool>> condition, IReadOnlySet<Guid> ids)
+        internal WqlExpressionNodeFilterConditionPredicate(string name, IReadOnlyList<IWqlExpressionNode<TIndexItem>> parameters, IReadOnlyList<object> arguments, Expression<Func<TIndexItem, bool>> condition, IReadOnlySet<Guid> ids)
             : base(name, true)
         {
             Name = name;
