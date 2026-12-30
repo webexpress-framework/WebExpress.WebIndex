@@ -12,6 +12,7 @@ using WebExpress.WebIndex.Wql;
 using WebExpress.WebIndex.Wql.Function;
 using WebExpress.WebIndex.Wql.History;
 using WebExpress.WebIndex.Wql.Predicate;
+using WebExpress.WebIndex.Wql.Ranking;
 
 [assembly: InternalsVisibleTo("WebExpress.WebIndex.Test")]
 
@@ -35,6 +36,8 @@ namespace WebExpress.WebIndex
         // per item type the provider of the former values, an IWqlHistoryProvider<TIndexItem> of
         // the key's item type
         private readonly Dictionary<Type, object> _wqlHistories = [];
+        private readonly Dictionary<Type, string> _wqlTextPredicates = [];
+        private readonly Dictionary<Type, object> _wqlRankings = [];
 
         // per item type the registrations a new parser receives, built once from the registered
         // functions and predicates and dropped when one of them changes, so a parse pays no
@@ -338,6 +341,73 @@ namespace WebExpress.WebIndex
         }
 
         /// <summary>
+        /// Names the predicate a text operator without an attribute calls in the statements over
+        /// one item type: with fulltext, <c>~ "server"</c> is <c>fulltext("server")</c>. Without
+        /// one, such a statement is refused.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type the predicate filters.</typeparam>
+        /// <param name="name">The name of a predicate given to <see cref="RegisterWqlPredicate{TIndexItem}"/>.</param>
+        public void RegisterWqlTextPredicate<TIndexItem>(string name)
+            where TIndexItem : IIndexItem
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+            lock (_syncWql)
+            {
+                _wqlTextPredicates[typeof(TIndexItem)] = name;
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Withdraws the short form of the text predicate of an item type; the predicate itself
+        /// stays registered.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type.</typeparam>
+        public void RemoveWqlTextPredicate<TIndexItem>()
+            where TIndexItem : IIndexItem
+        {
+            lock (_syncWql)
+            {
+                _wqlTextPredicates.Remove(typeof(TIndexItem));
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Registers the ranking of the statements over one item type, which orders the items by
+        /// how well they answer the statement. An item type has one ranking, so a ranking replaces
+        /// the one registered before.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type the ranking orders.</typeparam>
+        /// <param name="ranking">The ranking.</param>
+        public void RegisterWqlRanking<TIndexItem>(IWqlRanking<TIndexItem> ranking)
+            where TIndexItem : IIndexItem
+        {
+            ArgumentNullException.ThrowIfNull(ranking);
+
+            lock (_syncWql)
+            {
+                _wqlRankings[typeof(TIndexItem)] = ranking;
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Unregisters the ranking of an item type.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type.</typeparam>
+        public void RemoveWqlRanking<TIndexItem>()
+            where TIndexItem : IIndexItem
+        {
+            lock (_syncWql)
+            {
+                _wqlRankings.Remove(typeof(TIndexItem));
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
         /// Creates a parser that knows the registered functions, predicates and attributes of the
         /// item type, so a statement given as text may use them.
         /// </summary>
@@ -394,9 +464,14 @@ namespace WebExpress.WebIndex
 
             var history = _wqlHistories.GetValueOrDefault(typeof(TIndexItem)) as IWqlHistoryProvider<TIndexItem>;
 
+            var textPredicate = _wqlTextPredicates.GetValueOrDefault(typeof(TIndexItem));
+            var ranking = _wqlRankings.GetValueOrDefault(typeof(TIndexItem)) as IWqlRanking<TIndexItem>;
+
             return parser =>
             {
                 parser.HistoryProvider = history;
+                parser.TextPredicate = textPredicate;
+                parser.Ranking = ranking;
 
                 foreach (var function in functions)
                 {

@@ -27,6 +27,23 @@ namespace WebExpress.WebIndex.Wql
         public bool Descending { get; internal set; }
 
         /// <summary>
+        /// Returns the ranking the order names instead of an attribute, as in
+        /// <c>order by relevance</c>, or null.
+        /// </summary>
+        public Ranking.IWqlRanking<TIndexItem> Ranking { get; internal set; }
+
+        /// <summary>
+        /// Returns true if the order was written with <c>asc</c>. An attribute ascends anyway; a
+        /// ranking puts the best items first unless it is asked for the reverse.
+        /// </summary>
+        public bool Ascending { get; internal set; }
+
+        /// <summary>
+        /// Returns the filter of the statement, which a ranking judges the items by.
+        /// </summary>
+        internal WqlExpressionNodeFilter<TIndexItem> Filter { get; set; }
+
+        /// <summary>
         /// Returns the position of the attbibute within the order by statement.
         /// </summary>
         public int Position { get; internal set; }
@@ -49,23 +66,24 @@ namespace WebExpress.WebIndex.Wql
             ArgumentNullException.ThrowIfNull(unfiltered);
             ArgumentNullException.ThrowIfNull(Attribute);
 
-            var parameter = Expression.Parameter(typeof(TIndexItem), "x");
-            var keySelector = Expression.Lambda<Func<TIndexItem, object>>
-            (
-                Expression.Convert(Attribute.ToExpression(parameter), typeof(object)),
-                parameter
-            );
+            return WqlOrderKeys.Apply(unfiltered, Keys(), Position > 0);
+        }
 
-            if (Position > 0 && unfiltered is IOrderedQueryable<TIndexItem> orderedQueryable)
+        /// <summary>
+        /// Returns the keys this part of the order sorts by: one for an attribute, those of the
+        /// ranking for a ranking.
+        /// </summary>
+        /// <returns>The keys, the most significant one first.</returns>
+        internal IEnumerable<(Expression<Func<TIndexItem, object>> KeySelector, bool Descending)> Keys()
+        {
+            if (Ranking is not null)
             {
-                return Descending
-                    ? orderedQueryable.ThenByDescending(keySelector)
-                    : orderedQueryable.ThenBy(keySelector);
+                return Ranking.Rank(Filter).Select(x => (x.KeySelector, x.Descending != Ascending));
             }
 
-            return Descending
-                ? unfiltered.OrderByDescending(keySelector)
-                : unfiltered.OrderBy(keySelector);
+            var parameter = Expression.Parameter(typeof(TIndexItem), "x");
+
+            return [(Expression.Lambda<Func<TIndexItem, object>>(ToExpression(parameter), parameter), Descending)];
         }
 
         /// <summary>
@@ -82,9 +100,17 @@ namespace WebExpress.WebIndex.Wql
         /// <exception cref="ArgumentNullException">
         /// Thrown when <c>Attribute</c> is <c>null</c>.
         /// </exception>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown for a ranking, which orders by several keys and by no property.
+        /// </exception>
         public Expression ToExpression(ParameterExpression parameter)
         {
             ArgumentNullException.ThrowIfNull(Attribute);
+
+            if (Ranking is not null)
+            {
+                throw new InvalidOperationException($"'{Attribute}' ranks the items and is no property to order by.");
+            }
 
             // build the property access expression: x => x.Property 
             var body = Attribute.ToExpression(parameter);
@@ -99,7 +125,7 @@ namespace WebExpress.WebIndex.Wql
         /// <returns>The order expression as a string.</returns>
         public override string ToString()
         {
-            return string.Format("{0} {1}", Attribute.ToString(), Descending ? "desc" : "asc").Trim();
+            return string.Format("{0} {1}", Attribute.ToString(), Descending || Ranking is not null && !Ascending ? "desc" : "asc").Trim();
         }
     }
 }

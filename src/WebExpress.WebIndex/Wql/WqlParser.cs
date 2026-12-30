@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using WebExpress.WebIndex.Wql.Condition;
 using WebExpress.WebIndex.Wql.Function;
 using WebExpress.WebIndex.Wql.Predicate;
+using WebExpress.WebIndex.Wql.Ranking;
 
 namespace WebExpress.WebIndex.Wql
 {
@@ -24,7 +25,8 @@ namespace WebExpress.WebIndex.Wql
     /// <OrFilter>                 ::= <AndFilter> | <OrFilter> <OrOperator> <AndFilter>
     /// <AndFilter>                ::= <NotFilter> | <AndFilter> <AndOperator> <NotFilter>
     /// <NotFilter>                ::= "not" <NotFilter> | <PrimaryFilter>
-    /// <PrimaryFilter>            ::= "(" <OrFilter> ")" | <Condition>
+    /// <PrimaryFilter>            ::= "(" <OrFilter> ")" | <TextFilter> | <Condition>
+    /// <TextFilter>               ::= "~" <Parameter>
     /// <OrOperator>               ::= "or" | "||"
     /// <AndOperator>              ::= "and" | "&"
     /// <Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <SetOperator> <Function> | <Operand> <RangeOperator> <Parameter> "and" <Parameter>
@@ -55,7 +57,8 @@ namespace WebExpress.WebIndex.Wql
     /// The unquoted literals null, true and false are typed values; a quoted value is always
     /// a string. An unquoted word that names an attribute refers to that attribute. A function
     /// whose value is a set (<see cref="WqlExpressionNodeFilterFunctionSet{TIndexItem}"/>)
-    /// stands only after a set operator, alone or within its list.
+    /// stands only after a set operator, alone or within its list. A <c>TextFilter</c> is the short
+    /// form of the predicate <see cref="TextPredicate"/> names, and is read only where one is named.
     /// </remarks>
     public partial class WqlParser<TIndexItem> : IWqlParser<TIndexItem>
         where TIndexItem : IIndexItem
@@ -130,6 +133,32 @@ namespace WebExpress.WebIndex.Wql
         public IEnumerable<string> SetFunctionNames => Functions
             .Where(x => IsSetFunction(x.Value))
             .Select(x => x.Key);
+
+        /// <summary>
+        /// The operator that begins the short form of the text predicate.
+        /// </summary>
+        private const string TextOperator = "~";
+
+        /// <summary>
+        /// Gets or sets the name of the registered predicate a text operator without an attribute
+        /// calls: with <c>fulltext</c>, <c>~ "server"</c> is <c>fulltext("server")</c>. The
+        /// application decides what it searches; without a name, or while no predicate of that name
+        /// is registered, a condition has to name its attribute.
+        /// </summary>
+        public string TextPredicate { get; set; }
+
+        /// <summary>
+        /// Returns whether a condition may start with the text operator, which a prompt then offers
+        /// beside the attributes and the predicates.
+        /// </summary>
+        public bool AcceptsTextForm => TextPredicate is not null && Predicates.ContainsKey(TextPredicate);
+
+        /// <summary>
+        /// Gets or sets the ranking an order names, as in <c>order by relevance</c>, and a statement
+        /// that searches a text without naming an order is sorted by. Without one a statement sorts
+        /// by attributes only.
+        /// </summary>
+        public IWqlRanking<TIndexItem> Ranking { get; set; }
 
         /// <summary>
         /// Returns the token types a condition may start with. A predicate call is offered only
@@ -366,7 +395,8 @@ namespace WebExpress.WebIndex.Wql
         {
             var wql = new WqlStatement<TIndexItem>(input)
             {
-                Culture = Culture
+                Culture = Culture,
+                Ranking = Ranking
             };
 
             if (string.IsNullOrWhiteSpace(input))
@@ -380,7 +410,7 @@ namespace WebExpress.WebIndex.Wql
             }
 
             wql.Filter = ParseFilter(tokenQueue, ilaQueue, errors, bind);
-            wql.Order = ParseOrder(tokenQueue, ilaQueue, errors);
+            wql.Order = ParseOrder(tokenQueue, ilaQueue, errors, wql.Filter);
             wql.Partitioning = ParsePartitioning(tokenQueue, ilaQueue);
 
             if (tokenQueue.Count != 0)
@@ -539,6 +569,15 @@ namespace WebExpress.WebIndex.Wql
                 return filter;
             }
 
+            // the text operator without an attribute stands for the call of the text predicate
+            if (AcceptsTextForm && PeekToken(tokenQueue, TextOperator))
+            {
+                return new WqlExpressionNodeFilter<TIndexItem>
+                {
+                    Condition = ParseTextForm(Predicates[TextPredicate], tokenQueue, ilaQueue, FilterFollowers(deep), bind)
+                };
+            }
+
             // a predicate is a whole condition: it is followed by no operator and no value
             if (PeekFunctionCall(tokenQueue) && Predicates.TryGetValue(tokenQueue.Peek().Value ?? "", out var predicate))
             {
@@ -576,6 +615,51 @@ namespace WebExpress.WebIndex.Wql
 
             var errorCount = errors.Count;
             var nodes = ParsePredicateArguments(predicate, tokenQueue, ilaQueue, errors, followers, deep, bind);
+
+            // a subquery with a semantic error cannot be executed; the error already refuses the
+            // statement, so the predicate is not asked
+            return BindPredicate(predicate, nameToken, nodes, false, bind && errors.Count == errorCount);
+        }
+
+        /// <summary>
+        /// Parses the short form of the text predicate, <c>~ "server"</c>. It is bound by the same
+        /// code as the call it stands for, so both forms find the same items and are refused for the
+        /// same reasons.
+        /// </summary>
+        /// <param name="predicate">The predicate the short form calls.</param>
+        /// <param name="tokenQueue">The token queue.</param>
+        /// <param name="ilaQueue">The lookahead token queue.</param>
+        /// <param name="followers">The token types that may follow the completed condition.</param>
+        /// <param name="bind">Whether the predicate is bound; an analysis reads the syntax only.</param>
+        /// <returns>The condition the short form stands for.</returns>
+        private WqlExpressionNodeFilterConditionPredicate<TIndexItem> ParseTextForm(IWqlPredicate<TIndexItem> predicate, Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, WqlExpressionType[] followers, bool bind)
+        {
+            var operatorToken = ReadToken(tokenQueue);
+
+            // the operator stands for the predicate and not for a comparison: a prompt would
+            // otherwise look for the attribute before it
+            ilaQueue.Enqueue(new WqlLookaheadToken(operatorToken, WqlExpressionType.Predicate)
+            {
+                ExpectedNextTokens = [WqlExpressionType.Parameter, WqlExpressionType.Quotation]
+            });
+
+            return BindPredicate(predicate, operatorToken, [ParseParameter(tokenQueue, ilaQueue, true, followers)], true, bind);
+        }
+
+        /// <summary>
+        /// Binds a predicate to the arguments of a call.
+        /// </summary>
+        /// <param name="predicate">The called predicate.</param>
+        /// <param name="nameToken">The token that names the predicate, at which a refused call is reported.</param>
+        /// <param name="nodes">The arguments: parameters and, for a subquery, filters.</param>
+        /// <param name="shortForm">Whether the call was written in the short form.</param>
+        /// <param name="bind">Whether the predicate is asked; otherwise the condition holds for no item.</param>
+        /// <returns>The condition the call stands for.</returns>
+        /// <exception cref="WqlParseException">The predicate refuses the arguments.</exception>
+        /// <exception cref="WqlPredicateException">The predicate failed.</exception>
+        private static WqlExpressionNodeFilterConditionPredicate<TIndexItem> BindPredicate(IWqlPredicate<TIndexItem> predicate, WqlToken nameToken, List<IWqlExpressionNode<TIndexItem>> nodes, bool shortForm, bool bind)
+        {
+            var isText = predicate is IWqlTextPredicate<TIndexItem>;
             var parameters = nodes.OfType<WqlExpressionNodeParameter<TIndexItem>>().ToList();
 
             // the condition is bound once, at parse time, so an argument has to be known by then
@@ -593,15 +677,18 @@ namespace WebExpress.WebIndex.Wql
                 throw new WqlParseException(fault.Message, fault.Token);
             }
 
-            // a subquery with a semantic error cannot be executed; the error already refuses the
-            // statement, so the predicate is not asked
-            if (!bind || errors.Count > errorCount)
+            if (!bind)
             {
-                return new WqlExpressionNodeFilterConditionPredicate<TIndexItem>(predicate.Name.ToLowerInvariant(), nodes, [], x => false, null);
+                return new WqlExpressionNodeFilterConditionPredicate<TIndexItem>(predicate.Name.ToLowerInvariant(), nodes, [], x => false, null)
+                {
+                    IsText = isText,
+                    IsShortForm = shortForm
+                };
             }
 
             var arguments = nodes.Select(ToPredicateArgument).ToArray();
             System.Linq.Expressions.Expression<Func<TIndexItem, bool>> condition;
+            System.Linq.Expressions.Expression<Func<TIndexItem, bool>> prominent = null;
             HashSet<Guid> ids = null;
 
             try
@@ -610,6 +697,12 @@ namespace WebExpress.WebIndex.Wql
                 {
                     ids = idPredicate.BindIds(arguments)?.ToHashSet();
                     condition = ids is not null ? IWqlIdPredicate<TIndexItem>.Contains(ids) : null;
+                }
+                else if (predicate is IWqlTextPredicate<TIndexItem> textPredicate)
+                {
+                    var hits = textPredicate.BindText(arguments);
+                    condition = hits?.Condition;
+                    prominent = hits?.Prominent;
                 }
                 else
                 {
@@ -631,7 +724,11 @@ namespace WebExpress.WebIndex.Wql
             }
 
             return new WqlExpressionNodeFilterConditionPredicate<TIndexItem>(predicate.Name.ToLowerInvariant(), nodes, arguments, condition
-                ?? throw new WqlParseException("webexpress.webindex:wql.predicate_failed", nameToken), ids);
+                ?? throw new WqlParseException("webexpress.webindex:wql.predicate_failed", nameToken), ids, prominent)
+            {
+                IsText = isText,
+                IsShortForm = shortForm
+            };
         }
 
         /// <summary>
@@ -1558,8 +1655,9 @@ namespace WebExpress.WebIndex.Wql
         /// The incremental lookahead analysis stack to record the attribute token.
         /// </param>
         /// <param name="errors">The list that collects the semantic errors.</param>
+        /// <param name="filter">The filter of the statement, which a ranking judges the items by.</param>
         /// <returns>The order node or null.</returns>
-        private WqlExpressionNodeOrder<TIndexItem> ParseOrder(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors)
+        private WqlExpressionNodeOrder<TIndexItem> ParseOrder(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, WqlExpressionNodeFilter<TIndexItem> filter)
         {
             IWqlToken orderToken;
 
@@ -1584,7 +1682,7 @@ namespace WebExpress.WebIndex.Wql
                 ExpectedNextTokens = [WqlExpressionType.Attribute]
             });
 
-            attributes.Add(ParseOrderAttribute(tokenQueue, i++, ilaQueue, errors));
+            attributes.Add(ParseOrderAttribute(tokenQueue, i++, ilaQueue, errors, filter));
 
             while (PeekToken(tokenQueue, ","))
             {
@@ -1595,7 +1693,7 @@ namespace WebExpress.WebIndex.Wql
                     ExpectedNextTokens = [WqlExpressionType.Attribute]
                 });
 
-                attributes.Add(ParseOrderAttribute(tokenQueue, i++, ilaQueue, errors));
+                attributes.Add(ParseOrderAttribute(tokenQueue, i++, ilaQueue, errors, filter));
             }
 
             return new WqlExpressionNodeOrder<TIndexItem> { Attributes = attributes };
@@ -1610,8 +1708,9 @@ namespace WebExpress.WebIndex.Wql
         /// The incremental lookahead analysis stack to record the attribute token.
         /// </param>
         /// <param name="errors">The list that collects the semantic errors.</param>
+        /// <param name="filter">The filter of the statement, which a ranking judges the items by.</param>
         /// <returns>The order attribute node.</returns>
-        private WqlExpressionNodeOrderAttribute<TIndexItem> ParseOrderAttribute(Queue<WqlToken> tokenQueue, int position, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors)
+        private WqlExpressionNodeOrderAttribute<TIndexItem> ParseOrderAttribute(Queue<WqlToken> tokenQueue, int position, Queue<WqlLookaheadToken> ilaQueue, List<WqlExpressionError> errors, WqlExpressionNodeFilter<TIndexItem> filter)
         {
             var attributeToken = PeekToken(tokenQueue)
                 ?? throw new WqlParseException
@@ -1623,8 +1722,15 @@ namespace WebExpress.WebIndex.Wql
             ReadToken(tokenQueue);
 
             var attribute = CreateAttribute(attributeToken);
+            // the name of the ranking stays available whatever attributes an application registers,
+            // while a property of the item cannot be renamed for it
+            var ranking = Ranking is not null
+                && string.Equals(attributeToken.Value, Ranking.Name, StringComparison.OrdinalIgnoreCase)
+                && !TryResolveAttribute(attributeToken.Value, out _, out _)
+                ? Ranking
+                : null;
 
-            if (attribute.Type is null)
+            if (attribute.Type is null && ranking is null)
             {
                 errors.Add(CreateError("webexpress.webindex:wql.attribute_unknown", attributeToken));
             }
@@ -1639,7 +1745,10 @@ namespace WebExpress.WebIndex.Wql
             return new WqlExpressionNodeOrderAttribute<TIndexItem>
             {
                 Attribute = attribute,
-                Descending = descending,
+                Descending = descending == true,
+                Ascending = descending == false,
+                Ranking = ranking,
+                Filter = filter,
                 Position = position
             };
         }
@@ -1649,8 +1758,8 @@ namespace WebExpress.WebIndex.Wql
         /// </summary>
         /// <param name="tokenQueue">The token queue.</param>
         /// <param name="ilaQueue">The lookahead token queue.</param>
-        /// <returns>True if descending, otherwise false (ascending/default).</returns>
-        private static bool ParseDescendingOrder(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue)
+        /// <returns>True if descending, false if ascending, null if no direction is written.</returns>
+        private static bool? ParseDescendingOrder(Queue<WqlToken> tokenQueue, Queue<WqlLookaheadToken> ilaQueue)
         {
             if (PeekToken(tokenQueue, "asc"))
             {
@@ -1676,7 +1785,7 @@ namespace WebExpress.WebIndex.Wql
             }
             else
             {
-                return false;
+                return null;
             }
         }
 

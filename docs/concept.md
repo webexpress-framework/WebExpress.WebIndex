@@ -1271,7 +1271,8 @@ and the others) build their query in `Exact` mode; an endpoint backed by a datab
 `skip` and `take` form one window, merged in the order they are written, and both paths 
 apply this window: `skip 5 take 10` returns the items 6 to 15, `take 10 skip 5` the items 6 
 to 10. Without `order by`, the order of the result follows its source, which differs between 
-both paths; a stable page therefore needs an `order by` that orders every item.
+both paths; a stable page therefore needs an `order by` that orders every item. A statement that searches a
+text is ordered by relevance where the application registered a ranking, see [Relevance](#relevance).
 
 ## Term modifiers
 Term modifiers in WQL are special characters or combinations of characters that serve to 
@@ -1543,6 +1544,35 @@ removes it. The lookahead offers a predicate where a condition may start, as an 
 `WqlExpressionType.Predicate`; a scalar function is of type `Function` and is offered where a value may
 stand. The names are listed by `PredicateNames` and `FunctionNames`.
 
+#### Text predicates and their short form
+A word search names the attribute it reads. A search in everything an item holds is a predicate of the
+application, since only the application knows where its texts are. It implements
+`IWqlTextPredicate<TIndexItem>` with `BindText(arguments)`, or is registered as a
+`WqlTextPredicate<TIndexItem>`, and answers its hits: the condition an item with the text meets, and the one
+an item meets that holds it at a prominent place, a title say (null where the places do not differ).
+`WqlTextHits<TIndexItem>.Of(ids, prominent)` builds both from ids:
+
+```csharp
+parser.RegisterPredicate(new WqlTextPredicate<Issue>("fulltext", arguments =>
+{
+    var hits = Texts.Search((string)arguments[0]);
+
+    return WqlTextHits<Issue>.Of(hits.Ids, hits.InTitle);
+}));
+
+parser.TextPredicate = "fulltext";
+```
+
+`TextPredicate` names the predicate the text operator calls when no attribute stands before it:
+`~ "server"` is then `fulltext("server")`, and joins other conditions like any
+(`~ "server" and Priority = "High"`, `not ~ "server"`, `linkedWith(~ "server")`). Both forms are bound by
+the same code, so they find the same items and are refused with the same message. The short form takes one
+constant and none of the options of a word search (`~80`, `:2`). Any registered predicate may be named; without
+a name, or while no predicate of the name is registered, a condition has to name its attribute as before.
+`AcceptsTextForm` tells which of both applies. The lookahead reports the operator as
+`WqlExpressionType.Predicate`, as it begins a condition and compares nothing. For the statements the index
+manager reads, `IndexManager.RegisterWqlTextPredicate<TIndexItem>(name)` names the predicate.
+
 A statement the `IndexManager` reads as text knows the predicates registered with
 `IndexManager.RegisterWqlPredicate<TIndexItem>(predicate)`, and `CreateWqlParser<TIndexItem>()` of the
 manager returns a parser with them and the registered functions. A REST endpoint of WebApp reads the WQL
@@ -1585,6 +1615,47 @@ be a path attribute and may resolve its conditions itself, so a path may be of a
 (`Manufacturer.Supplier.Name`). `Members` lists the names a path continues with, which the lookahead of a
 prompt offers after the dot. `FindAttribute(name)` answers the registered attribute a name denotes, a path
 included.
+
+## Relevance
+`order by` sorts by the values of the items. How well an item answers a statement is no value of the item, so
+it is judged by a ranking, `IWqlRanking<TIndexItem>`, which the application sets as `Ranking` of a parser or
+registers with `IndexManager.RegisterWqlRanking<TIndexItem>(ranking)`. A statement is ranked
+
+- if its order names the ranking: `Title ~ 'server' order by relevance`. The best items stand first;
+  `relevance asc` turns the order around. The ranking may stand among attributes
+  (`order by State, relevance`).
+- if it searches a text and names no order. Only the word search `~` and a text predicate count as such a
+  search, also under a negation; `!~`, `=` and `contains` do not, and neither does a search within the argument
+  of a predicate, which speaks of other items.
+
+Every other statement is ordered as without a ranking. `IWqlStatement.IsRanked` tells which case applies.
+
+`WqlTextRanking<TIndexItem>` ranks by where the texts stand:
+
+```csharp
+indexManager.RegisterWqlRanking(new WqlTextRanking<Issue>
+(
+    "relevance",
+    ["Key", "Title"],
+    (x => x.Updated, true),
+    (x => x.Id, false)
+));
+```
+
+Each searched text counts once per item, at its best place: a hit on one of the prominent attributes (or a
+prominent hit of a text predicate) weighs more than one anywhere else. Items are sorted by the number of texts at
+a prominent place, then by the number of those found elsewhere, so no number of hits in a body outweighs one in a
+title. The keys that follow order items of the same rank; the last one should differ for every item, or
+the pages of a result may repeat or miss one. A negated condition is no hit.
+
+The rank is built from the conditions of the statement themselves, in the mode of the query. An item is
+therefore judged by exactly the hits that selected it: `~` counts whole words where the text matcher or the index
+answers and parts of words where a database does, and a condition that finds nothing for a reader gives them no
+hint through the order either. The keys are sums of `CASE WHEN`, which a query provider translates, and are part
+of the query, so `skip`, `take` and the pages of an endpoint are cut out of the ranked result.
+
+The name of the ranking is reserved in an order only. A property of the item of the same name takes precedence,
+a registered attribute does not. Without a ranking the word is an unknown attribute.
 
 ## Former values
 The index holds the values of the present. A statement asks for those of the past once a history provider
