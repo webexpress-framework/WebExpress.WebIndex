@@ -1068,7 +1068,12 @@ index and sends it back to the client. The following BNF is used to illustrate t
 <PrimaryFilter>            ::= "(" <OrFilter> ")" | <Condition>
 <OrOperator>               ::= "or" | "||"
 <AndOperator>              ::= "and" | "&"
-<Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <RangeOperator> <Parameter> "and" <Parameter>
+<Condition>                ::= <Operand> <BinaryOperator> <Parameter> <ParameterOptions> | <Operand> <SetOperator> "(" <Parameter> <ParameterNext> ")" | <Operand> <SetOperator> <Function> | <Operand> <RangeOperator> <Parameter> "and" <Parameter> | <HistoryCondition>
+<HistoryCondition>         ::= <Attribute> <HistoryOperator> <Parameter> <HistoryQualifiers> | <Attribute> <HistorySetOperator> "(" <Parameter> <ParameterNext> ")" <HistoryQualifiers> | <Attribute> "changed" <HistoryQualifiers>
+<HistoryOperator>          ::= "was" | "was not"
+<HistorySetOperator>       ::= "was in" | "was not in"
+<HistoryQualifiers>        ::= <HistoryQualifier> <HistoryQualifiers> | ε
+<HistoryQualifier>         ::= "after" <Parameter> | "before" <Parameter> | "during" "(" <Parameter> "," <Parameter> ")" | "by" <Parameter>
 <Operand>                  ::= <Attribute> | <Function>
 <Attribute>                ::= <Name> | <Name> "." <Attribute>
 <Parameter>                ::= <Function> | <Literal> | <Attribute>
@@ -1128,6 +1133,35 @@ text. The supported target types are strings, all numeric types including their 
 forms and `decimal`, `bool`, `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, 
 `Guid`, `char` and enumerations.
 
+## References
+A path follows the properties of the item into the objects it references, at any depth
+(`Address.City`, `Parent.Owner.Name`). A path that ends in such an object compares as the
+property its type marks with `[WqlText]`, usually the one its `ToString` returns, so the
+common case needs no path into it:
+
+```csharp
+public class Workspace
+{
+    [WqlText]
+    public string Name { get; set; }
+
+    public override string ToString() => Name;
+}
+```
+
+```wql
+Workspace ~ 'inventory'           -- compares Workspace.Name
+Workspace.Key = 'INV'             -- a path into the object still reaches every property
+order by Workspace                -- sorts by Workspace.Name
+```
+
+The statement keeps the attribute as written (`Workspace`); its type is that of the marked
+property, which decides the operators and literals. The property is read, not `ToString`, so a
+query provider such as Entity Framework translates the condition. A missing object counts as
+null, as on every path. A type marks at most one property (the first one declared counts), one
+also marked with `[WqlIgnore]` does not count, and the mark is followed one step only. An object
+whose type marks no property is no text: `~` on it is refused with `wql.text_required`.
+
 ## Conditions
 
 | Operator                       | Meaning
@@ -1168,7 +1202,8 @@ statement, with the position and length of the token in error, and its message i
 the internationalization files. Besides syntax errors, the following is reported:
 
 - an attribute the index item does not have, in the filter as well as in the sort order;
-  a property marked with `[WqlIgnore]`, or any path through it, counts as not existing,
+  a property marked with `[WqlIgnore]`, or any path through it, counts as not existing, as
+  does a path into a registered attribute that names no member,
 - a literal that cannot be converted into the type of its attribute,
 - a similarity or distance on an operator that is no text search,
 - a value other than `null`, `true` or `false` after `is` and `is not`,
@@ -1236,7 +1271,8 @@ and the others) build their query in `Exact` mode; an endpoint backed by a datab
 `skip` and `take` form one window, merged in the order they are written, and both paths 
 apply this window: `skip 5 take 10` returns the items 6 to 15, `take 10 skip 5` the items 6 
 to 10. Without `order by`, the order of the result follows its source, which differs between 
-both paths; a stable page therefore needs an `order by` that orders every item.
+both paths; a stable page therefore needs an `order by` that orders every item. A statement that searches a
+text is ordered by relevance where the application registered a ranking, see [Relevance](#relevance).
 
 ## Term modifiers
 Term modifiers in WQL are special characters or combinations of characters that serve to 
@@ -1392,7 +1428,48 @@ public class WqlExpressionNodeFilterFunctionInitials<TIndexItem> : WqlExpression
 
 Functions written against the original contract, which implement `Execute` and `ToExpression` of 
 `WqlExpressionNodeFilterFunction<TIndexItem>` themselves, keep working and accept any number of 
-arguments. A function is registered in the `IndexManager`.
+arguments. A function is registered in the `IndexManager`, as a closed type with
+`RegisterWqlFunction<MyFunction<Issue>>()`, which serves the statements over `Issue` only, or as an open
+generic type with `RegisterWqlFunction(typeof(MyFunction<>))`, which is closed with the item type of
+every parser its constraints admit.
+
+### Set functions
+A function whose value is a set of values, such as the groups of the current user, derives from
+`WqlExpressionNodeFilterFunctionSet<TIndexItem>` and computes the values in `EvaluateSet`. It stands
+where the list of `in` and `not in` stands, alone or among further values, whose list its values join:
+
+```wql
+Team in currentGroups()
+Team not in currentGroups()
+Team in ('Ops', currentGroups())
+```
+
+Each value is compared as a literal of the list would be: on a text attribute as a phrase, otherwise
+by equality, converted into the type of the attribute; a value that does not convert equals nothing,
+and an empty set adds no value, so `in` matches nothing and `not in` everything. Anywhere else, on
+either side of a comparison or as an argument of another function, the call is the parse error
+`wql.function_set_misplaced`. The values are computed when the query runs; the index answers each of
+them like a literal. A translatable query computes them, and the words of a text search for the value of
+any function that reads nothing of the item, when it is built (`ToQuery(WqlQueryMode.Translatable)`),
+so a database receives constants. The lookahead offers a set function after `in` and `not in`, as an
+expression of type `WqlExpressionType.SetFunction`, where one is registered; the names are listed by
+`SetFunctionNames`.
+
+```csharp
+public class WqlExpressionNodeFilterFunctionWeekdays<TIndexItem> : WqlExpressionNodeFilterFunctionSet<TIndexItem>
+    where TIndexItem : IIndexItem
+{
+    public WqlExpressionNodeFilterFunctionWeekdays()
+        : base("weekdays", 0, 0)
+    {
+    }
+
+    protected override IEnumerable<object> EvaluateSet(IReadOnlyList<object> arguments)
+    {
+        return ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    }
+}
+```
 
 ### Predicate functions
 A scalar function computes a value that a condition compares. Set membership, such as "below this page" or
@@ -1436,6 +1513,29 @@ missing key or a missing index. Any other exception, such as the timeout of a lo
 statement: `Parse` passes it on as a `WqlPredicateException` with the original as inner exception, rather
 than reporting an error that would read as an empty result.
 
+A predicate that knows what is wrong says so with a `WqlPredicateArgumentException(messageKey, values)`,
+which is an `ArgumentException`: its message replaces the general `wql.predicate_failed` as the `Message`
+of the error, and `WqlExpressionError.Arguments` carries the values its placeholders stand for.
+
+An argument may also be a condition over the items, where the predicate accepts one
+(`AcceptsSubquery(index)`, or the third parameter of `WqlPredicate` and `WqlIdPredicate`). The call then
+receives a `WqlSubquery<TIndexItem>`, which `ToQuery(mode)` and `ToExpression(mode)` turn into what the
+predicate asks its items with:
+
+```csharp
+parser.RegisterPredicate(new WqlIdPredicate<Issue>("linkedWith", arguments =>
+    Links.Of(((WqlSubquery<Issue>)arguments[0]).ToQuery(WqlQueryMode.Translatable)), index => index == 0));
+
+parser.Parse("linkedWith(state = 'open' and within('SD-12'), 'blocks')");
+```
+
+A quoted text, a number, a single word and a function call standing alone stay values at such a position.
+A semantic error within the condition refuses the whole statement, and the predicate is not asked. The
+limits of the statement (`MaxNestingDepth`, `MaxLogicalOperators`) count the condition in.
+
+`Analyze` reads the syntax only and binds no predicate, since a prompt analyses the statement after every
+key; whether a predicate knows its arguments is told by `Parse`.
+
 A statement prints a call as written, `within('SD-12')`, in a form the parser reads back. The name of a
 predicate has the form of an attribute name and may not be the name of a scalar function, which the
 predicate would hide; registering such a name throws, and so does registering a function under the
@@ -1443,6 +1543,35 @@ name of a predicate. Registering a predicate name again replaces the predicate, 
 removes it. The lookahead offers a predicate where a condition may start, as an expression of type
 `WqlExpressionType.Predicate`; a scalar function is of type `Function` and is offered where a value may
 stand. The names are listed by `PredicateNames` and `FunctionNames`.
+
+#### Text predicates and their short form
+A word search names the attribute it reads. A search in everything an item holds is a predicate of the
+application, since only the application knows where its texts are. It implements
+`IWqlTextPredicate<TIndexItem>` with `BindText(arguments)`, or is registered as a
+`WqlTextPredicate<TIndexItem>`, and answers its hits: the condition an item with the text meets, and the one
+an item meets that holds it at a prominent place, a title say (null where the places do not differ).
+`WqlTextHits<TIndexItem>.Of(ids, prominent)` builds both from ids:
+
+```csharp
+parser.RegisterPredicate(new WqlTextPredicate<Issue>("fulltext", arguments =>
+{
+    var hits = Texts.Search((string)arguments[0]);
+
+    return WqlTextHits<Issue>.Of(hits.Ids, hits.InTitle);
+}));
+
+parser.TextPredicate = "fulltext";
+```
+
+`TextPredicate` names the predicate the text operator calls when no attribute stands before it:
+`~ "server"` is then `fulltext("server")`, and joins other conditions like any
+(`~ "server" and Priority = "High"`, `not ~ "server"`, `linkedWith(~ "server")`). Both forms are bound by
+the same code, so they find the same items and are refused with the same message. The short form takes one
+constant and none of the options of a word search (`~80`, `:2`). Any registered predicate may be named; without
+a name, or while no predicate of the name is registered, a condition has to name its attribute as before.
+`AcceptsTextForm` tells which of both applies. The lookahead reports the operator as
+`WqlExpressionType.Predicate`, as it begins a condition and compares nothing. For the statements the index
+manager reads, `IndexManager.RegisterWqlTextPredicate<TIndexItem>(name)` names the predicate.
 
 A statement the `IndexManager` reads as text knows the predicates registered with
 `IndexManager.RegisterWqlPredicate<TIndexItem>(predicate)`, and `CreateWqlParser<TIndexItem>()` of the
@@ -1475,6 +1604,108 @@ an item that holds none), and the attribute answers an expression over the item 
 answer stands in for the condition in memory, in the index path and in a translatable query alike. A
 condition that compares the attribute with another attribute or passes it to a function, and an
 ordering by it, read the value through `ToExpression` as with any attribute.
+
+A registered attribute whose value is an object a statement reaches into implements
+`IWqlPathAttribute<TIndexItem>`: after its name and a dot a statement names a member of that object,
+`Manufacturer.Description`. When a name is neither a property nor a registered attribute and begins with
+the name of a path attribute and a dot, the parser hands the rest of the path to `Member(path)`, which
+answers the attribute of the whole path (its name the path as the members spell it, its type that of the
+member) or null for a path that names nothing (reported as `wql.attribute_unknown`). The answer may again
+be a path attribute and may resolve its conditions itself, so a path may be of any length
+(`Manufacturer.Supplier.Name`). `Members` lists the names a path continues with, which the lookahead of a
+prompt offers after the dot. `FindAttribute(name)` answers the registered attribute a name denotes, a path
+included.
+
+## Relevance
+`order by` sorts by the values of the items. How well an item answers a statement is no value of the item, so
+it is judged by a ranking, `IWqlRanking<TIndexItem>`, which the application sets as `Ranking` of a parser or
+registers with `IndexManager.RegisterWqlRanking<TIndexItem>(ranking)`. A statement is ranked
+
+- if its order names the ranking: `Title ~ 'server' order by relevance`. The best items stand first;
+  `relevance asc` turns the order around. The ranking may stand among attributes
+  (`order by State, relevance`).
+- if it searches a text and names no order. Only the word search `~` and a text predicate count as such a
+  search, also under a negation; `!~`, `=` and `contains` do not, and neither does a search within the argument
+  of a predicate, which speaks of other items.
+
+Every other statement is ordered as without a ranking. `IWqlStatement.IsRanked` tells which case applies.
+
+`WqlTextRanking<TIndexItem>` ranks by where the texts stand:
+
+```csharp
+indexManager.RegisterWqlRanking(new WqlTextRanking<Issue>
+(
+    "relevance",
+    ["Key", "Title"],
+    (x => x.Updated, true),
+    (x => x.Id, false)
+));
+```
+
+Each searched text counts once per item, at its best place: a hit on one of the prominent attributes (or a
+prominent hit of a text predicate) weighs more than one anywhere else. Items are sorted by the number of texts at
+a prominent place, then by the number of those found elsewhere, so no number of hits in a body outweighs one in a
+title. The keys that follow order items of the same rank; the last one should differ for every item, or
+the pages of a result may repeat or miss one. A negated condition is no hit.
+
+The rank is built from the conditions of the statement themselves, in the mode of the query. An item is
+therefore judged by exactly the hits that selected it: `~` counts whole words where the text matcher or the index
+answers and parts of words where a database does, and a condition that finds nothing for a reader gives them no
+hint through the order either. The keys are sums of `CASE WHEN`, which a query provider translates, and are part
+of the query, so `skip`, `take` and the pages of an endpoint are cut out of the ranked result.
+
+The name of the ranking is reserved in an order only. A property of the item of the same name takes precedence,
+a registered attribute does not. Without a ranking the word is an unknown attribute.
+
+## Former values
+The index holds the values of the present. A statement asks for those of the past once a history provider
+is registered:
+
+```wql
+Assignee was 'Max'
+Assignee was in ('Max', 'Erika') during ('2026-01-01', '2026-03-31')
+State changed after '2026-01-01' by 'Erika'
+```
+
+|Condition                 |Finds the items
+|--------------------------|----------------------------------------------------------------
+|`X was v`                 |that hold or held the value at some time; `null` asks for no value
+|`X was not v`             |that never held it
+|`X was in (a, b)`         |that held one of the values
+|`X was not in (a, b)`     |that never held any of them
+|`X changed`               |whose value was changed
+
+Qualifiers follow the condition in any order, each kind once:
+
+|Qualifier         |Narrows to
+|------------------|----------------------------------------------------------------
+|`after d`         |the time later than the moment
+|`before d`        |the time earlier than the moment
+|`during (a, b)`   |the time from the first to the second moment, both included; a second date without a time (or `day()`) counts its whole day, a written midnight is a moment
+|`by n`            |the changes this author made
+
+A value is held from the change that set it to the next one, so `was` with a period finds the items that held 
+the value within the period, not only those it was set in. Values compare as with `=`. `was not` is the 
+negation of the whole condition, qualifiers included. A period that ends before it begins is a statement error. A date is taken as written; the moments a provider 
+receives are UTC.
+
+The application answers these conditions with an `IWqlHistoryProvider<TIndexItem>`: `Supports(attribute)` tells 
+whether the history of an attribute is recorded, `Find(query)` returns the ids of the items a `WqlHistoryQuery` 
+holds for (`Attribute`, `Type`, `Matches`, `From`, `Until`, `IsAuthor`; `Overlaps(start, end)` judges the time a 
+value was held, `Contains(moment)` the time of a change). `Matches` is null for `changed`; a negation is turned 
+around by the statement and never reaches the provider. The provider is registered with 
+`IndexManager.RegisterWqlHistory<TIndexItem>(provider)` for the statements the manager reads, or set as 
+`HistoryProvider` of a parser. Without one, and for an attribute it does not support, the condition is a 
+statement error.
+
+Like a predicate, the condition is bound to a set of ids when the statement is parsed: it runs in memory, in the 
+index path and in a translatable query alike, and a statement holding one is not to be cached. The conditions 
+implement `IWqlHistoryCondition<TIndexItem>`.
+
+```wql
+Manufacturer.Description ~ 'printer'
+Manufacturer.Supplier.Name = 'ACME' order by Manufacturer.Name
+```
 
 Attributes that every statement over an item type should know are registered with the index manager as a
 source, `IndexManager.RegisterWqlAttributes<TIndexItem>(source)`, a function answering the attributes of

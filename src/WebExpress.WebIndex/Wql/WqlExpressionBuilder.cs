@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -37,6 +38,9 @@ namespace WebExpress.WebIndex.Wql
 
         private static readonly MethodInfo CompareValuesMethod = typeof(WqlExpressionBuilder)
             .GetMethod(nameof(CompareValues), BindingFlags.Public | BindingFlags.Static);
+
+        private static readonly MethodInfo IsAnyOfValuesMethod = typeof(WqlExpressionBuilder)
+            .GetMethod(nameof(IsAnyOfValues), BindingFlags.Public | BindingFlags.Static);
 
         private static readonly MethodInfo ToTextMethod = typeof(WqlValueConverter)
             .GetMethod(nameof(WqlValueConverter.ToText), BindingFlags.Public | BindingFlags.Static);
@@ -176,14 +180,76 @@ namespace WebExpress.WebIndex.Wql
         }
 
         /// <summary>
+        /// Creates the test whether an operand equals one of the values of a set, such as the
+        /// value of a <see cref="Function.WqlExpressionNodeFilterFunctionSet{TIndexItem}"/>.
+        /// Every value is compared as a literal of an <c>in</c> list would be: with a text
+        /// attribute as a phrase, otherwise by equality. The values are read when the test
+        /// runs; <see cref="ToTranslatable"/> reads values that do not depend on the item when
+        /// the query is built and writes the test as one comparison per value.
+        /// </summary>
+        /// <param name="left">The operand, usually the attribute.</param>
+        /// <param name="values">An expression of a sequence of values.</param>
+        /// <param name="text">True to search each value as a phrase in the operand.</param>
+        /// <param name="culture">The culture used to align values and to split text.</param>
+        /// <returns>A boolean expression that is false for an empty set.</returns>
+        public static Expression IsAnyOf(Expression left, Expression values, bool text, CultureInfo culture)
+        {
+            ArgumentNullException.ThrowIfNull(left);
+            ArgumentNullException.ThrowIfNull(values);
+
+            return Expression.Call
+            (
+                IsAnyOfValuesMethod,
+                Box(left),
+                values.Type == typeof(IEnumerable<object>) ? values : Expression.Convert(values, typeof(IEnumerable<object>)),
+                Expression.Constant(text),
+                Expression.Constant(culture ?? CultureInfo.InvariantCulture)
+            );
+        }
+
+        /// <summary>
+        /// Tests at evaluation time whether a value equals one of the values of a set. The
+        /// expression trees of <see cref="IsAnyOf"/> call this method.
+        /// </summary>
+        /// <param name="left">The value.</param>
+        /// <param name="values">The values of the set; null and null values match nothing.</param>
+        /// <param name="text">True to search each value as a phrase in the value.</param>
+        /// <param name="culture">The culture used to align values and to split text.</param>
+        /// <returns>True if one value matches.</returns>
+        public static bool IsAnyOfValues(object left, IEnumerable<object> values, bool text, CultureInfo culture)
+        {
+            foreach (var value in values ?? [])
+            {
+                if (value is null)
+                {
+                    continue;
+                }
+
+                var match = text
+                    ? WqlTextMatcher.IsMatch(WqlValueConverter.ToText(left), WqlValueConverter.ToText(value), WqlTextMatchMode.Phrase, 0, 0, culture)
+                    : CompareValues(left, value, WqlComparisonOperator.Equal, culture);
+
+                if (match)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Rewrites the conditions of an expression tree into forms that a query provider such
         /// as a database can translate, because neither the <see cref="WqlTextMatcher"/> nor
         /// the overloads of string methods taking a <see cref="StringComparison"/> exist there.
         /// A text search on a literal becomes a substring test per word, see
         /// <see cref="WqlTextMatcher.ToTranslatableExpression"/>; comparisons, prefixes,
-        /// suffixes and substrings compare both sides in lower case. A text search whose
-        /// words are only known at evaluation time and the comparisons of functions are left
-        /// as they are, so a provider rejects them rather than returning a wrong result.
+        /// suffixes and substrings compare both sides in lower case. A text search for the
+        /// value of a function and the test against a set (<see cref="IsAnyOf"/>) are computed
+        /// now, when the query is built, if they read nothing of the item, and then rewritten
+        /// as for literals. A text search whose words depend on the item and the comparisons
+        /// of functions are left as they are, so a provider rejects them rather than returning
+        /// a wrong result.
         /// </summary>
         /// <param name="expression">An expression built by this class.</param>
         /// <returns>The rewritten expression.</returns>
@@ -483,6 +549,26 @@ namespace WebExpress.WebIndex.Wql
                     return matcher.ToTranslatableExpression(call.Arguments[0]);
                 }
 
+                if (call.Method == IsMatchMethod && !ReadsItem(call.Arguments[1])
+                    && call.Arguments[2] is ConstantExpression { Value: WqlTextMatchMode mode }
+                    && call.Arguments[3] is ConstantExpression { Value: uint distance }
+                    && call.Arguments[4] is ConstantExpression { Value: uint similarity }
+                    && call.Arguments[5] is ConstantExpression { Value: CultureInfo matchCulture })
+                {
+                    // the words are the value of a function that reads nothing of the item
+                    var query = WqlValueConverter.ToText(Evaluate(call.Arguments[1]));
+
+                    return new WqlTextMatcher(query, mode, distance, similarity, matchCulture)
+                        .ToTranslatableExpression(call.Arguments[0]);
+                }
+
+                if (call.Method == IsAnyOfValuesMethod && !ReadsItem(call.Arguments[1])
+                    && call.Arguments[2] is ConstantExpression { Value: bool text }
+                    && call.Arguments[3] is ConstantExpression { Value: CultureInfo culture })
+                {
+                    return Visit(AnyOf(Unbox(call.Arguments[0]), Evaluate(call.Arguments[1]) as IEnumerable<object>, text, culture));
+                }
+
                 if (call.Method == StringEqualsMethod && IsIgnoreCase(call.Arguments[2]))
                 {
                     var left = call.Arguments[0];
@@ -520,6 +606,90 @@ namespace WebExpress.WebIndex.Wql
             }
 
             /// <summary>
+            /// Writes the test against a set as one comparison per value, each as a literal
+            /// of an <c>in</c> list; a value that does not convert into the type of the operand
+            /// equals nothing.
+            /// </summary>
+            /// <param name="left">The operand.</param>
+            /// <param name="values">The values.</param>
+            /// <param name="text">True to search each value as a phrase in the operand.</param>
+            /// <param name="culture">The culture used to align values and to split text.</param>
+            /// <returns>The disjunction of the comparisons, false for an empty set.</returns>
+            private static Expression AnyOf(Expression left, IEnumerable<object> values, bool text, CultureInfo culture)
+            {
+                Expression any = null;
+                var type = Underlying(left.Type);
+
+                foreach (var value in values ?? [])
+                {
+                    if (value is null)
+                    {
+                        continue;
+                    }
+
+                    Expression test;
+
+                    if (text)
+                    {
+                        test = MatchText(left, Expression.Constant(WqlValueConverter.ToText(value), typeof(string)), WqlTextMatchMode.Phrase, 0, 0, culture);
+                    }
+                    else if (type == typeof(object))
+                    {
+                        test = Compare(left, WqlComparisonOperator.Equal, Expression.Constant(value, typeof(object)), culture);
+                    }
+                    else if (WqlValueConverter.TryConvert(value, type, culture, out var converted))
+                    {
+                        test = Compare(left, WqlComparisonOperator.Equal, Expression.Constant(converted, left.Type), culture);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    any = any is null ? test : Expression.OrElse(any, test);
+                }
+
+                return any ?? Expression.Constant(false);
+            }
+
+            /// <summary>
+            /// Computes an expression that reads nothing of the item.
+            /// </summary>
+            /// <param name="expression">The expression.</param>
+            /// <returns>The value.</returns>
+            private static object Evaluate(Expression expression)
+            {
+                return Expression.Lambda<Func<object>>(Box(expression)).Compile(preferInterpretation: true)();
+            }
+
+            /// <summary>
+            /// Determines whether an expression reads a parameter, that is the item or a value
+            /// of a lambda within it.
+            /// </summary>
+            /// <param name="expression">The expression.</param>
+            /// <returns>True if a parameter occurs in it.</returns>
+            private static bool ReadsItem(Expression expression)
+            {
+                var finder = new ParameterFinder();
+
+                finder.Visit(expression);
+
+                return finder.Found;
+            }
+
+            /// <summary>
+            /// Returns the operand of a conversion to object, as <see cref="Box"/> writes it.
+            /// </summary>
+            /// <param name="expression">The expression.</param>
+            /// <returns>The operand, or the expression itself.</returns>
+            private static Expression Unbox(Expression expression)
+            {
+                return expression is UnaryExpression { NodeType: ExpressionType.Convert } convert && convert.Type == typeof(object)
+                    ? convert.Operand
+                    : expression;
+            }
+
+            /// <summary>
             /// Determines whether an argument is the comparison that ignores case.
             /// </summary>
             /// <param name="argument">The comparison argument.</param>
@@ -540,6 +710,29 @@ namespace WebExpress.WebIndex.Wql
                 return text is ConstantExpression constant
                     ? Expression.Constant(((string)constant.Value)?.ToLowerInvariant(), typeof(string))
                     : Expression.Call(text, StringToLowerMethod);
+            }
+        }
+
+        /// <summary>
+        /// Finds the occurrence of any parameter in an expression.
+        /// </summary>
+        private sealed class ParameterFinder : ExpressionVisitor
+        {
+            /// <summary>
+            /// Returns whether a parameter occurs.
+            /// </summary>
+            public bool Found { get; private set; }
+
+            /// <summary>
+            /// Notes the occurrence of a parameter.
+            /// </summary>
+            /// <param name="node">The parameter visited.</param>
+            /// <returns>The parameter.</returns>
+            protected override Expression VisitParameter(ParameterExpression node)
+            {
+                Found = true;
+
+                return node;
             }
         }
     }

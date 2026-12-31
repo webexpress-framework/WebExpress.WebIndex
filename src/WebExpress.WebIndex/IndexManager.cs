@@ -10,7 +10,9 @@ using WebExpress.WebIndex.Term;
 using WebExpress.WebIndex.Term.Pipeline;
 using WebExpress.WebIndex.Wql;
 using WebExpress.WebIndex.Wql.Function;
+using WebExpress.WebIndex.Wql.History;
 using WebExpress.WebIndex.Wql.Predicate;
+using WebExpress.WebIndex.Wql.Ranking;
 
 [assembly: InternalsVisibleTo("WebExpress.WebIndex.Test")]
 
@@ -30,6 +32,12 @@ namespace WebExpress.WebIndex
         // Func<IEnumerable<IWqlAttribute<TIndexItem>>> of the key's item type, asked anew for
         // every parser since the attributes they answer may change while the host runs
         private readonly List<(Type Item, Delegate Source)> _wqlAttributeSources = [];
+
+        // per item type the provider of the former values, an IWqlHistoryProvider<TIndexItem> of
+        // the key's item type
+        private readonly Dictionary<Type, object> _wqlHistories = [];
+        private readonly Dictionary<Type, string> _wqlTextPredicates = [];
+        private readonly Dictionary<Type, object> _wqlRankings = [];
 
         // per item type the registrations a new parser receives, built once from the registered
         // functions and predicates and dropped when one of them changes, so a parse pays no
@@ -166,17 +174,55 @@ namespace WebExpress.WebIndex
         public void RegisterWqlFunction<TFunction>()
             where TFunction : IWqlExpressionNodeFilterFunction, new()
         {
-            var name = new TFunction().Name?.ToLowerInvariant();
+            RegisterWqlFunction(typeof(TFunction));
+        }
+
+        /// <summary>
+        /// Registers a WQL function type for later use in the parser. A closed type, such as
+        /// <c>MyFunction&lt;Issue&gt;</c>, serves the statements over its item type; an open
+        /// generic type of one type parameter, the item type, such as <c>typeof(MyFunction&lt;&gt;)</c>,
+        /// is closed with the item type of every parser and so serves the statements over
+        /// every item type its constraints admit.
+        /// </summary>
+        /// <param name="functionType">
+        /// The function type: a class implementing <see cref="IWqlExpressionNodeFilterFunction"/>
+        /// with a public parameterless constructor, or the generic definition of one.
+        /// </param>
+        /// <exception cref="ArgumentException">The type is no such function.</exception>
+        /// <exception cref="InvalidOperationException">A predicate carries the name of the function.</exception>
+        public void RegisterWqlFunction(Type functionType)
+        {
+            ArgumentNullException.ThrowIfNull(functionType);
+
+            // an open definition is judged as it stands: its constraints may name interfaces of
+            // the application's item types (where TIndexItem : IIndexItem, IHasTeam) that no
+            // stand-in item satisfies, and such a function is still registered
+            if ((functionType.IsGenericTypeDefinition && functionType.GetGenericArguments().Length != 1)
+                || functionType.IsAbstract || !typeof(IWqlExpressionNodeFilterFunction).IsAssignableFrom(functionType)
+                || functionType.GetConstructor(Type.EmptyTypes) is null)
+            {
+                throw new ArgumentException($"The type '{functionType}' is no WQL function with a public parameterless constructor.", nameof(functionType));
+            }
+
+            // the name is read from an instance: of the closed type, of the definition closed
+            // with a stand-in item where its constraints admit one, else per item type below
+            var probe = functionType.IsGenericTypeDefinition
+                ? CloseWqlFunction(functionType, typeof(WqlFunctionProbe))
+                : functionType;
+            var name = WqlFunctionName(probe);
 
             lock (_syncWql)
             {
-                // a predicate of the name would hide the function from every condition
-                if (_wqlPredicates.Keys.Any(x => x.Name == name))
+                // a predicate of the name would hide the function from every condition; a
+                // function the stand-in cannot close is asked under the item type of each predicate
+                if (probe is not null
+                    ? _wqlPredicates.Keys.Any(x => x.Name == name)
+                    : _wqlPredicates.Keys.Any(x => WqlFunctionName(CloseWqlFunction(functionType, x.Item)) == x.Name))
                 {
                     throw new InvalidOperationException($"The WQL function '{name}' cannot be registered because a predicate of that name exists.");
                 }
 
-                _wqlFunctions.Add(typeof(TFunction));
+                _wqlFunctions.Add(functionType);
                 _wqlParserSetups.Clear();
             }
         }
@@ -262,6 +308,106 @@ namespace WebExpress.WebIndex
         }
 
         /// <summary>
+        /// Registers what answers the conditions on former values (<c>was</c>, <c>changed</c>) of
+        /// the statements over one item type. An item type has one history, so a provider replaces
+        /// the one registered before.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type whose history is answered.</typeparam>
+        /// <param name="provider">The provider.</param>
+        public void RegisterWqlHistory<TIndexItem>(IWqlHistoryProvider<TIndexItem> provider)
+            where TIndexItem : IIndexItem
+        {
+            ArgumentNullException.ThrowIfNull(provider);
+
+            lock (_syncWql)
+            {
+                _wqlHistories[typeof(TIndexItem)] = provider;
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Unregisters the provider of the former values of an item type.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type.</typeparam>
+        public void RemoveWqlHistory<TIndexItem>()
+            where TIndexItem : IIndexItem
+        {
+            lock (_syncWql)
+            {
+                _wqlHistories.Remove(typeof(TIndexItem));
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Names the predicate a text operator without an attribute calls in the statements over
+        /// one item type: with fulltext, <c>~ "server"</c> is <c>fulltext("server")</c>. Without
+        /// one, such a statement is refused.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type the predicate filters.</typeparam>
+        /// <param name="name">The name of a predicate given to <see cref="RegisterWqlPredicate{TIndexItem}"/>.</param>
+        public void RegisterWqlTextPredicate<TIndexItem>(string name)
+            where TIndexItem : IIndexItem
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+            lock (_syncWql)
+            {
+                _wqlTextPredicates[typeof(TIndexItem)] = name;
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Withdraws the short form of the text predicate of an item type; the predicate itself
+        /// stays registered.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type.</typeparam>
+        public void RemoveWqlTextPredicate<TIndexItem>()
+            where TIndexItem : IIndexItem
+        {
+            lock (_syncWql)
+            {
+                _wqlTextPredicates.Remove(typeof(TIndexItem));
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Registers the ranking of the statements over one item type, which orders the items by
+        /// how well they answer the statement. An item type has one ranking, so a ranking replaces
+        /// the one registered before.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type the ranking orders.</typeparam>
+        /// <param name="ranking">The ranking.</param>
+        public void RegisterWqlRanking<TIndexItem>(IWqlRanking<TIndexItem> ranking)
+            where TIndexItem : IIndexItem
+        {
+            ArgumentNullException.ThrowIfNull(ranking);
+
+            lock (_syncWql)
+            {
+                _wqlRankings[typeof(TIndexItem)] = ranking;
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
+        /// Unregisters the ranking of an item type.
+        /// </summary>
+        /// <typeparam name="TIndexItem">The item type.</typeparam>
+        public void RemoveWqlRanking<TIndexItem>()
+            where TIndexItem : IIndexItem
+        {
+            lock (_syncWql)
+            {
+                _wqlRankings.Remove(typeof(TIndexItem));
+                _wqlParserSetups.Remove(typeof(TIndexItem));
+            }
+        }
+
+        /// <summary>
         /// Creates a parser that knows the registered functions, predicates and attributes of the
         /// item type, so a statement given as text may use them.
         /// </summary>
@@ -301,7 +447,12 @@ namespace WebExpress.WebIndex
         {
             var register = typeof(WqlParser<TIndexItem>).GetMethod(nameof(WqlParser<TIndexItem>.RegisterFunction));
             var parameter = System.Linq.Expressions.Expression.Parameter(typeof(WqlParser<TIndexItem>));
-            Action<WqlParser<TIndexItem>>[] functions = [.. _wqlFunctions.Select(x => System.Linq.Expressions.Expression.Lambda<Action<WqlParser<TIndexItem>>>
+            // a closed function serves its own item type only, an open one is closed with the
+            // item type of the parser where its constraints admit it
+            var functionTypes = _wqlFunctions
+                .Select(x => x.IsGenericTypeDefinition ? CloseWqlFunction(x, typeof(TIndexItem)) : x)
+                .Where(x => x is not null && typeof(IWqlExpressionNodeFilterFunction<TIndexItem>).IsAssignableFrom(x));
+            Action<WqlParser<TIndexItem>>[] functions = [.. functionTypes.Select(x => System.Linq.Expressions.Expression.Lambda<Action<WqlParser<TIndexItem>>>
             (
                 System.Linq.Expressions.Expression.Call(parameter, register.MakeGenericMethod(x)),
                 parameter
@@ -311,8 +462,17 @@ namespace WebExpress.WebIndex
                 .Where(x => x.Item == typeof(TIndexItem))
                 .Select(x => (Func<IEnumerable<IWqlAttribute<TIndexItem>>>)x.Source)];
 
+            var history = _wqlHistories.GetValueOrDefault(typeof(TIndexItem)) as IWqlHistoryProvider<TIndexItem>;
+
+            var textPredicate = _wqlTextPredicates.GetValueOrDefault(typeof(TIndexItem));
+            var ranking = _wqlRankings.GetValueOrDefault(typeof(TIndexItem)) as IWqlRanking<TIndexItem>;
+
             return parser =>
             {
+                parser.HistoryProvider = history;
+                parser.TextPredicate = textPredicate;
+                parser.Ranking = ranking;
+
                 foreach (var function in functions)
                 {
                     function(parser);
@@ -344,11 +504,68 @@ namespace WebExpress.WebIndex
         public void RemoveWqlFunction<TFunction>()
             where TFunction : IWqlExpressionNodeFilterFunction, new()
         {
+            RemoveWqlFunction(typeof(TFunction));
+        }
+
+        /// <summary>
+        /// Unregisters a previously added WQL function type, closed or open generic as it was
+        /// registered.
+        /// </summary>
+        /// <param name="functionType">The function type.</param>
+        public void RemoveWqlFunction(Type functionType)
+        {
             lock (_syncWql)
             {
-                _wqlFunctions.Remove(typeof(TFunction));
+                _wqlFunctions.Remove(functionType);
                 _wqlParserSetups.Clear();
             }
+        }
+
+        /// <summary>
+        /// Closes the generic definition of a WQL function with an item type.
+        /// </summary>
+        /// <param name="definition">The generic definition of one type parameter.</param>
+        /// <param name="itemType">The item type.</param>
+        /// <returns>The closed type, or null if the definition does not admit the item type.</returns>
+        private static Type CloseWqlFunction(Type definition, Type itemType)
+        {
+            if (definition.GetGenericArguments().Length != 1)
+            {
+                return null;
+            }
+
+            try
+            {
+                return definition.MakeGenericType(itemType);
+            }
+            catch (ArgumentException)
+            {
+                // the constraints of the definition exclude the item type
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Returns the name of a closed WQL function, read from an instance.
+        /// </summary>
+        /// <param name="functionType">The closed function type, or null.</param>
+        /// <returns>The name in lower case, or null without a type.</returns>
+        private static string WqlFunctionName(Type functionType)
+        {
+            return functionType is null
+                ? null
+                : ((IWqlExpressionNodeFilterFunction)Activator.CreateInstance(functionType)).Name?.ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// The item type an open generic function is closed with to read its name.
+        /// </summary>
+        private sealed class WqlFunctionProbe : IIndexItem
+        {
+            /// <summary>
+            /// Returns the id of the item.
+            /// </summary>
+            public Guid Id => Guid.Empty;
         }
 
         /// <summary>

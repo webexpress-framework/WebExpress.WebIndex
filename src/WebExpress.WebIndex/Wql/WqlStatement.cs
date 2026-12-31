@@ -1,8 +1,10 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
 using WebExpress.WebIndex.Queries;
+using WebExpress.WebIndex.Wql.Ranking;
 
 namespace WebExpress.WebIndex.Wql
 {
@@ -32,6 +34,19 @@ namespace WebExpress.WebIndex.Wql
         /// Returns the partitioning expression.
         /// </summary>
         public WqlExpressionNodePartitioning<TIndexItem> Partitioning { get; internal set; }
+
+        /// <summary>
+        /// Returns the ranking of the parser that read the statement, or null.
+        /// </summary>
+        internal IWqlRanking<TIndexItem> Ranking { get; set; }
+
+        /// <summary>
+        /// Returns true if the result is ordered by how well the items answer the statement: the
+        /// order names the ranking, or the statement searches a text and names no order.
+        /// </summary>
+        public bool IsRanked => Order is not null
+            ? Order.Attributes.Any(x => x.Ranking is not null)
+            : Ranking is not null && WqlTextConditions.Of(Filter).Any();
 
         /// <summary>
         /// Returns true if there are any errors that occurred during parsing, false otherwise.
@@ -87,10 +102,7 @@ namespace WebExpress.WebIndex.Wql
                 filtered = indexDocument?.DocumentStore.All.AsQueryable();
             }
 
-            if (Order is not null)
-            {
-                filtered = Order.Apply(filtered);
-            }
+            filtered = WqlOrderKeys.Apply(filtered, OrderKeys(WqlQueryMode.Exact));
 
             if (Partitioning is not null)
             {
@@ -152,16 +164,11 @@ namespace WebExpress.WebIndex.Wql
 
             // order
             bool isFirst = true;
-            foreach (var att in Order?.Attributes ?? [])
+            foreach (var (keySelector, descending) in OrderKeys(mode))
             {
-                var param = Expression.Parameter(typeof(TIndexItem), "x");
-                var propertyExpr = att.ToExpression(param);
-                var propertyExprObj = Expression.Convert(propertyExpr, typeof(object)); // ensure object type for LINQ
-                var keySelector = Expression.Lambda<Func<TIndexItem, object>>(propertyExprObj, param);
-
                 if (isFirst)
                 {
-                    if (att.Descending)
+                    if (descending)
                     {
                         query = query.OrderByDesc(keySelector);
                     }
@@ -173,7 +180,7 @@ namespace WebExpress.WebIndex.Wql
                 }
                 else
                 {
-                    if (att.Descending)
+                    if (descending)
                     {
                         query = query.ThenByDesc(keySelector);
                     }
@@ -190,6 +197,38 @@ namespace WebExpress.WebIndex.Wql
             }
 
             return query;
+        }
+
+        /// <summary>
+        /// Returns the keys the result is sorted by. The keys that order items of the same rank
+        /// follow those of the statement, so they never overrule one it names.
+        /// </summary>
+        /// <param name="mode">The kind of query provider the keys are built for.</param>
+        /// <returns>The keys, the most significant one first; none for an unordered statement.</returns>
+        private IReadOnlyList<(Expression<Func<TIndexItem, object>> KeySelector, bool Descending)> OrderKeys(WqlQueryMode mode)
+        {
+            var attributes = Order?.Attributes ?? [];
+
+            if (!IsRanked)
+            {
+                return [.. attributes.SelectMany(x => x.Keys())];
+            }
+
+            return
+            [
+                .. Order is null
+                    ? Rewrite(Ranking.Rank(Filter))
+                    : attributes.SelectMany(x => x.Ranking is null ? x.Keys() : Rewrite(x.Keys())),
+                .. (attributes.FirstOrDefault(x => x.Ranking is not null)?.Ranking ?? Ranking).TieBreakers
+            ];
+
+            // a ranking repeats the conditions of the filter, which the provider has to translate
+            IEnumerable<(Expression<Func<TIndexItem, object>> KeySelector, bool Descending)> Rewrite(IEnumerable<(Expression<Func<TIndexItem, object>> KeySelector, bool Descending)> keys)
+            {
+                return mode != WqlQueryMode.Translatable
+                    ? keys
+                    : keys.Select(x => (Expression.Lambda<Func<TIndexItem, object>>(WqlExpressionBuilder.ToTranslatable(x.KeySelector.Body), x.KeySelector.Parameters), x.Descending));
+            }
         }
 
         /// <summary>

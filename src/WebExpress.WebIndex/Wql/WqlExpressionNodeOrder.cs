@@ -34,14 +34,7 @@ namespace WebExpress.WebIndex.Wql
         /// <returns>The filtered data.</returns>
         public IQueryable<TIndexItem> Apply(IQueryable<TIndexItem> unfiltered)
         {
-            var filtered = unfiltered;
-
-            foreach (var attribute in Attributes)
-            {
-                filtered = attribute.Apply(filtered);
-            }
-
-            return filtered.AsQueryable();
+            return WqlOrderKeys.Apply(unfiltered, Attributes.SelectMany(x => x.Keys()));
         }
 
         /// <summary>

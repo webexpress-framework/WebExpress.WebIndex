@@ -357,5 +357,190 @@ namespace WebExpress.WebIndex.Test.WQL
             Assert.Contains("now", Parser().FunctionNames);
             Assert.DoesNotContain("within", Parser().FunctionNames);
         }
+
+        /// <summary>
+        /// Builds a parser that also knows matching(&lt;condition or name&gt;, &lt;suffix&gt;): the
+        /// items a condition holds for, or those of a group by its name.
+        /// </summary>
+        /// <param name="received">Receives the arguments of every binding.</param>
+        /// <returns>The parser.</returns>
+        private WqlParser<UnitTestIndexTestDocumentA> SubqueryParser(List<IReadOnlyList<object>> received = null)
+        {
+            var parser = Parser();
+            parser.RegisterPredicate(new WqlIdPredicate<UnitTestIndexTestDocumentA>("matching", arguments =>
+            {
+                received?.Add(arguments);
+
+                return arguments[0] is WqlSubquery<UnitTestIndexTestDocumentA> subquery
+                    ? subquery.ToQuery().Apply(Fixture.TestData.AsQueryable()).Select(x => x.Id)
+                    : Groups[(string)arguments[0]];
+            }, index => index == 0));
+
+            return parser;
+        }
+
+        /// <summary>
+        /// Tests that a predicate that accepts a condition as argument receives it, alone, nested
+        /// or beside constants, and that the value forms at the same position stay values.
+        /// </summary>
+        /// <param name="wql">The statement.</param>
+        /// <param name="same">A statement without the predicate that selects the same items.</param>
+        [Theory]
+        [InlineData("matching(text ~ 'Bob')", "text ~ 'Bob'")]
+        [InlineData("matching(text ~ 'Bob', 'x')", "text ~ 'Bob'")]
+        [InlineData("not matching(text ~ 'Bob')", "not text ~ 'Bob'")]
+        [InlineData("matching(not text ~ 'Bob')", "not text ~ 'Bob'")]
+        [InlineData("matching((text ~ 'Bob' or text ~ 'Helena') and text ~ 'Helena', 'x')", "(text ~ 'Bob' or text ~ 'Helena') and text ~ 'Helena'")]
+        [InlineData("matching(len(text) > 3)", "len(text) > 3")]
+        [InlineData("matching(text in ('a', 'b'), 'x')", "text in ('a', 'b')")]
+        [InlineData("matching(matching(text ~ 'Bob'))", "text ~ 'Bob'")]
+        [InlineData("matching(within('SD-12') and text ~ 'Bob') or within('SD-13')", "within('SD-12') and text ~ 'Bob'")]
+        [InlineData("matching('SD-12')", "within('SD-12')")]
+        [InlineData("matching(concat('SD', '-12'))", "within('SD-12')")]
+        public void Subquery(string wql, string same)
+        {
+            // arrange
+            var parser = SubqueryParser();
+            var statement = parser.Parse(wql);
+            var reparsed = parser.Parse(statement.Filter?.ToString());
+            var expected = parser.Parse(same).ToQuery().Apply(Fixture.TestData.AsQueryable()).Select(x => x.Id).Order().ToList();
+
+            // validation
+            Assert.False(statement.HasErrors, statement.Error?.Message);
+            Assert.False(reparsed.HasErrors, reparsed.Error?.Message);
+            Assert.Equal(statement.Filter.ToString(), reparsed.Filter.ToString());
+            Assert.Equal(expected, statement.ToQuery().Apply(Fixture.TestData.AsQueryable()).Select(x => x.Id).Order());
+            Assert.Equal(expected, statement.ToQuery(WqlQueryMode.Translatable).Apply(Fixture.TestData.AsQueryable()).Select(x => x.Id).Order());
+            Assert.Equal(expected, statement.Apply(Fixture.IndexManager.GetIndexDocument<UnitTestIndexTestDocumentA>()).Select(x => x.Id).Order());
+        }
+
+        /// <summary>
+        /// Tests that a faulty condition within a call refuses the statement without asking the
+        /// predicate, and that a predicate that takes constants only takes no condition.
+        /// </summary>
+        /// <param name="wql">The statement.</param>
+        [Theory]
+        [InlineData("matching(missing = 1)")]
+        [InlineData("matching(text ~ )")]
+        [InlineData("matching(text = ,)")]
+        [InlineData("matching(text = , , 'blocks')")]
+        [InlineData("matching(text = , and text ~ 'Bob')")]
+        [InlineData("matching(,)")]
+        [InlineData("matching('SD-12', ,)")]
+        [InlineData("matching(len(text))")]
+        [InlineData("matching(text ~ 'Bob'")]
+        [InlineData("matching(text)")]
+        [InlineData("matching('SD-12', text ~ 'Bob')")]
+        [InlineData("within(text ~ 'Bob')")]
+        public void SubqueryRefused(string wql)
+        {
+            // arrange
+            var received = new List<IReadOnlyList<object>>();
+
+            // act
+            var statement = SubqueryParser(received).Parse(wql);
+
+            // validation
+            Assert.True(statement.HasErrors);
+            Assert.Empty(received);
+        }
+
+        /// <summary>
+        /// Tests that a separator does not stand for a missing value, in any kind of condition,
+        /// while a quoted comma is a value.
+        /// </summary>
+        /// <param name="wql">The statement.</param>
+        /// <param name="message">The message key, or null for a valid statement.</param>
+        [Theory]
+        [InlineData("text = ,", "webexpress.webindex:wql.expected_value")]
+        [InlineData("text in (,)", "webexpress.webindex:wql.expected_value")]
+        [InlineData("text in ('a', , 'b')", "webexpress.webindex:wql.expected_value")]
+        [InlineData("text ~ concat(, 'a')", "webexpress.webindex:wql.expected_value")]
+        [InlineData("matching(text = ,)", "webexpress.webindex:wql.expected_value")]
+        [InlineData("text = ','", null)]
+        [InlineData("text in (',', ',')", null)]
+        [InlineData("matching(text = ',')", null)]
+        public void SeparatorIsNoValue(string wql, string message)
+        {
+            // act
+            var statement = SubqueryParser().Parse(wql);
+
+            // validation
+            Assert.Equal(message, statement.Error?.Message);
+        }
+
+        /// <summary>
+        /// Tests that the analysis of a statement being typed binds no predicate, not even one
+        /// that would fail.
+        /// </summary>
+        /// <param name="wql">The statement typed so far.</param>
+        [Theory]
+        [InlineData("matching('SD-99')")]
+        [InlineData("matching(text ~ 'Bob') and matching('SD-12')")]
+        [InlineData("matching(matching('SD-12'))")]
+        public void AnalysisBindsNothing(string wql)
+        {
+            // arrange
+            var received = new List<IReadOnlyList<object>>();
+
+            // act
+            var lookahead = SubqueryParser(received).Analyze(wql);
+
+            // validation
+            Assert.True(lookahead.IsValidSoFar);
+            Assert.Empty(received);
+        }
+
+        /// <summary>
+        /// Tests that the lookahead offers the start of a condition where a predicate accepts
+        /// one, and the next argument behind it.
+        /// </summary>
+        /// <param name="wql">The statement typed so far.</param>
+        /// <param name="expected">A token type that may follow.</param>
+        /// <param name="offered">Whether it is offered.</param>
+        [Theory]
+        [InlineData("matching(", WqlExpressionType.Attribute, true)]
+        [InlineData("matching(", WqlExpressionType.Predicate, true)]
+        [InlineData("matching(", WqlExpressionType.Parameter, true)]
+        [InlineData("matching(te", WqlExpressionType.Operator, true)]
+        [InlineData("matching(text ~ 'Bob'", WqlExpressionType.Separator, true)]
+        [InlineData("matching(text ~ 'Bob'", WqlExpressionType.LogicalOperator, true)]
+        [InlineData("matching(text ~ 'Bob', ", WqlExpressionType.Attribute, false)]
+        [InlineData("matching(len(text) ", WqlExpressionType.Operator, true)]
+        [InlineData("matching(len(text) ", WqlExpressionType.Separator, false)]
+        [InlineData("matching(concat('SD', '-12') ", WqlExpressionType.Operator, true)]
+        [InlineData("matching(concat('SD', '-12') ", WqlExpressionType.Separator, true)]
+        [InlineData("matching('SD-12', concat('a', 'b') ", WqlExpressionType.Operator, false)]
+        [InlineData("within(concat('SD', '-12') ", WqlExpressionType.Operator, false)]
+        [InlineData("within(", WqlExpressionType.Attribute, false)]
+        public void LookaheadOffersSubquery(string wql, WqlExpressionType expected, bool offered)
+        {
+            // act
+            var lookahead = SubqueryParser().Analyze(wql);
+
+            // validation
+            Assert.Equal(offered, lookahead.ExpectedNextTokens.Contains(expected));
+        }
+
+        /// <summary>
+        /// Tests that a predicate that says why it refuses its arguments gives the statement
+        /// its message and the values of it, located at the call.
+        /// </summary>
+        [Fact]
+        public void OwnMessage()
+        {
+            // arrange
+            var parser = Parser();
+            parser.RegisterPredicate(new WqlIdPredicate<UnitTestIndexTestDocumentA>("linked", arguments =>
+                throw new WqlPredicateArgumentException("app:link.unknown", arguments[0])));
+
+            // act
+            var statement = parser.Parse("text ~ 'Bob' and linked('blokcs')");
+
+            // validation
+            Assert.Equal("app:link.unknown", statement.Error?.Message);
+            Assert.Equal(["blokcs"], statement.Error.Arguments);
+            Assert.Equal(17, statement.Error.Position);
+        }
     }
 }

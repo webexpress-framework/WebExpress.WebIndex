@@ -13,6 +13,7 @@ namespace WebExpress.WebIndex.Wql.Predicate
         where TIndexItem : IIndexItem
     {
         private readonly Func<IReadOnlyList<object>, IEnumerable<Guid>> _bindIds;
+        private readonly Func<int, bool> _acceptsSubquery;
 
         /// <summary>
         /// Gets the name the predicate is called by.
@@ -31,6 +32,28 @@ namespace WebExpress.WebIndex.Wql.Predicate
 
             Name = name;
             _bindIds = bindIds;
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the class whose call may hold conditions.
+        /// </summary>
+        /// <param name="name">The name the predicate is called by.</param>
+        /// <param name="bindIds">Binds the arguments of a call.</param>
+        /// <param name="acceptsSubquery">Returns whether the argument at a position may be a condition.</param>
+        public WqlIdPredicate(string name, Func<IReadOnlyList<object>, IEnumerable<Guid>> bindIds, Func<int, bool> acceptsSubquery)
+            : this(name, bindIds)
+        {
+            _acceptsSubquery = acceptsSubquery;
+        }
+
+        /// <summary>
+        /// Returns whether the argument at a position may be a condition.
+        /// </summary>
+        /// <param name="index">The position of the argument, from zero.</param>
+        /// <returns>True if a condition is accepted.</returns>
+        public bool AcceptsSubquery(int index)
+        {
+            return _acceptsSubquery?.Invoke(index) ?? false;
         }
 
         /// <summary>

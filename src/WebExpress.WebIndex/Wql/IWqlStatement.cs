@@ -47,6 +47,13 @@ namespace WebExpress.WebIndex.Wql
         WqlExpressionNodePartitioning<TIndexItem> Partitioning { get; }
 
         /// <summary>
+        /// Returns true if the result is ordered by how well the items answer the statement
+        /// (<see cref="Ranking.IWqlRanking{TIndexItem}"/>): the order names the ranking, or the
+        /// statement searches a text and names no order.
+        /// </summary>
+        bool IsRanked { get; }
+
+        /// <summary>
         /// Returns the syntax tree of the wql query.
         /// </summary>
         IWqlSyntaxTree<TIndexItem> AbstractSyntaxTree { get; }

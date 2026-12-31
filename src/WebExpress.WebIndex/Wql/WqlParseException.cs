@@ -21,6 +21,11 @@ namespace WebExpress.WebIndex.Wql
         internal bool AtEnd { get; init; }
 
         /// <summary>
+        /// Returns the values the placeholders of the message stand for.
+        /// </summary>
+        public IReadOnlyList<object> Arguments { get; init; } = [];
+
+        /// <summary>
         /// Initializes a new instance of the class.
         /// </summary>
         /// <param name="message">The massage.</param>
